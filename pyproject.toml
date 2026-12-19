@@ -1,0 +1,16 @@
+[project]
+name = "display-only-gallery"
+description = "Display generated images in the browser without saving to disk: full-size PNGs in a server RAM ring buffer with a resyncing gallery panel."
+version = "1.0.0"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/deepyeet/ComfyUI-DisplayOnly"
+
+[tool.comfy]
+# TODO before publishing to the Comfy Registry: create a publisher at
+# registry.comfy.org and put its id here (immutable, used in the URL).
+PublisherId = "deepyeet"
+DisplayName = "Display Only (no save)"

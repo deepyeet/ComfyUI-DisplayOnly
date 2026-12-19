@@ -1,0 +1,130 @@
+# ComfyUI Display Only
+
+A ComfyUI output node that shows generated images in the browser
+**without writing them to disk** — no `output/`, no `temp/`, no
+embedded prompt/workflow metadata — and keeps recent full-size images
+in a bounded server-side RAM buffer so they survive page reloads,
+websocket drops, and backgrounded phone tabs.
+
+## Why not the existing no-save preview nodes?
+
+Several packs already ship a preview node that pushes a base64 image
+over the websocket and writes nothing (e.g. IMGNR-Utils' Preview
+Image (No Save), WtlNodes' RAM Preview Image). Those are one-shot:
+reload the page, background the tab at the wrong moment, or drop the
+socket, and the image is gone; some also downscale before sending.
+
+This pack takes the other trade:
+
+- The node encodes each finished image (PNG by default; JPEG and
+  lossless WebP optional) and holds it in a server RAM ring buffer.
+  The websocket event is only a small JSON hint; the gallery fetches
+  images over HTTP from `/display_only/*` and re-syncs on load, on
+  reconnect, when the panel opens, when the tab becomes visible, and
+  on an adaptive poll (5 s with the panel open, 30 s closed,
+  exponential backoff while the server is unreachable). A missed
+  event costs at most one poll interval instead of the image.
+- A floating gallery panel (bottom-right "Display-only" button)
+  shows one image large with position (`3/12`), thumbnails of the
+  buffer, prev/next (buttons or arrow keys, Esc closes), copy to
+  clipboard, click-to-open full-size, per-image download/discard,
+  download-shown, and clear-all. Discard/clear also wipe the server
+  buffer. Thumbnails are downscaled in the browser; downloads are
+  the original encoded bytes, named
+  `<prefix>_<YYYYMMDD-HHMMSS>_<counter>.<ext>`.
+- Clicking an older thumbnail pins it in the large view — polls and
+  new generations will not yank you back to the newest image.
+  Clicking the newest thumbnail resumes following new generations.
+- Rendering is change-only: a poll that finds nothing new does not
+  touch the DOM, reset scroll, or re-decode thumbnails. Missing
+  images fetch in parallel and display in server order.
+
+Nothing is written to disk by this pack, and a server restart empties
+the buffer. Reloading the tab discards the tab's copies but re-syncs
+from the buffer, so images are recoverable until evicted, expired,
+or cleared.
+
+## Install
+
+Clone into `custom_nodes` and restart ComfyUI:
+
+```sh
+cd ComfyUI/custom_nodes
+git clone https://github.com/deepyeet/ComfyUI-DisplayOnly comfyui-display-only
+```
+
+No dependencies beyond what ComfyUI already ships (numpy, Pillow,
+aiohttp). Then end a workflow with **Display Only Image (no save)**
+instead of Save Image / Preview Image.
+
+Node inputs: `filename_prefix` names downloads; optional `format`
+(`png` default, `jpeg`, `webp (lossless)`) and `quality` (JPEG only,
+default 92). PNG encode is the slow path — measured on a 2048×2048
+photo-like image, PNG ≈ 0.71 s / 9.3 MB vs JPEG q92 ≈ 0.02 s /
+1.2 MB vs lossless WebP ≈ 0.47 s / 9.3 MB (indicative, CPU-dependent).
+Batches encode in parallel across up to 4 threads, stored and
+announced strictly in batch order; one bad frame does not lose the
+rest. Pixel conversion rounds to nearest and clamps NaN/±inf instead
+of producing garbage.
+
+## Configuration
+
+Environment variables, read once at ComfyUI startup:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `COMFY_DISPLAY_ONLY_MAX_IMAGES` | `20` | Count cap; oldest evicted |
+| `COMFY_DISPLAY_ONLY_MAX_BYTES` | `268435456` (256 MiB) | Total encoded-bytes cap; oldest evicted |
+| `COMFY_DISPLAY_ONLY_TTL_SECONDS` | `0` (off) | Auto-expire images older than this; a sweeper thread wipes them even if no tab is polling, and tabs drop their copies on next sync |
+
+The newest image is always kept, even if it alone exceeds the byte
+cap, so a single huge render is never silently dropped. The gallery
+footer shows current buffer count and RAM usage.
+
+## HTTP endpoints
+
+| Endpoint | Effect |
+| --- | --- |
+| `GET /display_only/list` | JSON metadata + buffer caps/usage |
+| `GET /display_only/image/<id>` | Image bytes (`Cache-Control: no-store`) |
+| `POST /display_only/remove/<id>` | Drop one image from the buffer |
+| `POST /display_only/clear` | Empty the buffer |
+
+## Security / privacy notes
+
+- This pack adds **no authentication**. Anyone who can reach the
+  ComfyUI HTTP API can list and fetch the buffer — the same access
+  that lets them queue workflows. Keep ComfyUI behind access control
+  you trust (localhost, VPN/tailnet, authenticated reverse proxy);
+  do not expose it to the open internet.
+- What the endpoints do enforce is same-origin: cross-site browser
+  requests are rejected (`Origin` host mismatch or
+  `Sec-Fetch-Site: cross-site`/`same-site`), and state-changing
+  POSTs additionally require an `X-Display-Only: 1` header that a
+  cross-site form/fetch cannot set without a CORS preflight this
+  server never approves. So a random website open in your browser
+  cannot read or wipe the buffer (CSRF / DNS-rebinding style
+  attacks), even though ComfyUI itself is unauthenticated.
+  Responses carry `no-store`, `nosniff`, and `no-referrer`.
+- Image ids are unguessable UUIDs; filenames are sanitized and
+  length-capped. The node logs only its buffer config and encode
+  failure types — no filenames, prompts, or image data.
+- The node alone does not make a whole install disk-silent. Core
+  prompt history, the assets database, Load Image uploads in
+  `input/`, saved workflows, browser storage, and other save/preview
+  nodes (core Preview Image writes to `temp/`) all have their own
+  footprints. For a stricter posture, pair this node with
+  `--disable-metadata --disable-assets`, turn off workflow
+  persist/autosave in settings, and audit the rest of your graph for
+  enabled save/preview nodes.
+
+## Tests
+
+```sh
+python3 tests/test_node.py    # caps, TTL, formats, endpoint security (stubbed ComfyUI)
+node tests/test_gallery.mjs   # pin/follow, prev/next, no-churn render, CSRF headers (stubbed DOM)
+```
+
+## License
+
+MIT
