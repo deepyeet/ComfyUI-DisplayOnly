@@ -558,6 +558,7 @@ const ICONS = {
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   alert: '<path d="M12 4L2.8 19.5h18.4z"/><path d="M12 10v4.2"/><circle cx="12" cy="17.2" r=".4" fill="currentColor"/>',
   shield: '<path d="M12 3l7 2.6v5.6c0 4.6-3 7.7-7 9.3-4-1.6-7-4.7-7-9.3V5.6z"/>',
+  expand: '<path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"/>',
 };
 
 function icon(name, size = 19) {
@@ -623,6 +624,7 @@ function render() {
   if (latestImg.dataset.shownId !== (shown ? shown.id : "")) {
     latestImg.dataset.shownId = shown ? shown.id : "";
     latestImg.src = shown ? shown.url : "";
+    resetZoom();
   }
   latestImg.style.display = shown ? "block" : "none";
   emptyState.style.display = shown ? "none" : "flex";
@@ -651,7 +653,7 @@ function render() {
       const isShown = shown && item.id === shown.id;
       const wrap = document.createElement("div");
       wrap.style.cssText =
-        "position:relative;width:64px;height:64px;flex:none;border-radius:10px;overflow:hidden;background:#111;" +
+        "position:relative;width:56px;height:56px;flex:none;border-radius:10px;overflow:hidden;background:#111;" +
         (isShown
           ? `outline:2px solid ${T.accent};outline-offset:2px`
           : "opacity:.55");
@@ -662,7 +664,7 @@ function render() {
       img.setAttribute("role", "button");
       img.setAttribute("aria-label", `Show ${item.filename} large`);
       img.style.cssText =
-        "width:64px;height:64px;object-fit:cover;display:block;cursor:pointer";
+        "width:56px;height:56px;object-fit:cover;display:block;cursor:pointer";
       img.title = item.filename;
       const pin = () => {
         const ordered = orderedItems();
@@ -694,7 +696,7 @@ function render() {
     lastScrolledId = shown.id;
     if (thumbs.scrollTo) {
       thumbs.scrollTo({
-        left: shownEl.offsetLeft - (thumbs.clientWidth - 64) / 2,
+        left: shownEl.offsetLeft - (thumbs.clientWidth - 56) / 2,
         behavior: "smooth",
       });
     }
@@ -831,6 +833,36 @@ function setPanelOpen(open) {
   }
 }
 
+// --- zoom ---------------------------------------------------------------------
+let zoomScale = 1, zoomX = 0, zoomY = 0;
+function applyZoom() {
+  if (!latestImg) return;
+  latestImg.style.transform =
+    zoomScale === 1 ? "" : `translate(${zoomX}px,${zoomY}px) scale(${zoomScale})`;
+  latestImg.style.cursor = zoomScale > 1 ? "grab" : "zoom-in";
+}
+function resetZoom() {
+  zoomScale = 1; zoomX = 0; zoomY = 0;
+  applyZoom();
+}
+function clampZoom() {
+  zoomScale = Math.min(6, Math.max(1, zoomScale));
+  if (zoomScale === 1) { zoomX = 0; zoomY = 0; return; }
+  const w = stage?.clientWidth || 0, h = stage?.clientHeight || 0;
+  const maxX = (w * (zoomScale - 1)) / 2, maxY = (h * (zoomScale - 1)) / 2;
+  zoomX = Math.min(maxX, Math.max(-maxX, zoomX));
+  zoomY = Math.min(maxY, Math.max(-maxY, zoomY));
+}
+function zoomAt(cx, cy, factor) {
+  const next = Math.min(6, Math.max(1, zoomScale * factor));
+  const ratio = next / zoomScale;
+  zoomX = cx - (cx - zoomX) * ratio;
+  zoomY = cy - (cy - zoomY) * ratio;
+  zoomScale = next;
+  clampZoom();
+  applyZoom();
+}
+
 function buildUi() {
   // Launcher: latest-thumbnail tile + count badge.
   button = document.createElement("button");
@@ -859,7 +891,7 @@ function buildUi() {
   panel = document.createElement("div");
   panel.style.cssText =
     `position:fixed;left:0;right:0;bottom:0;z-index:10000;display:none;flex-direction:column;` +
-    `height:min(92dvh,920px);max-width:760px;margin:0 auto;overflow:hidden;` +
+    `height:min(96dvh,980px);max-width:820px;margin:0 auto;overflow:hidden;` +
     `background:${T.bg};` +
     `color:${T.text};border:1px solid ${T.hairline};border-bottom:0;border-radius:20px 20px 0 0;` +
     `box-shadow:0 -12px 48px rgba(0,0,0,.6);font-family:inherit;` +
@@ -895,28 +927,94 @@ function buildUi() {
   // Stage with overlays.
   stage = document.createElement("div");
   stage.style.cssText =
-    `position:relative;flex:1 1 auto;min-height:0;margin:12px;background:${T.matte};` +
-    `border:1px solid ${T.hairline};border-radius:14px;overflow:hidden`;
+    `position:relative;flex:1 1 auto;min-height:0;margin:0;background:${T.matte};overflow:hidden`;
   latestImg = document.createElement("img");
   latestImg.alt = "Display-only image";
-  latestImg.title = "Open full-size in a new tab";
+  latestImg.title = "Pinch or double-tap to zoom";
   latestImg.style.cssText =
-    "display:none;width:100%;height:100%;object-fit:contain;cursor:zoom-in;touch-action:pan-y";
-  latestImg.onclick = () => {
-    const shown = shownItem();
-    if (shown && itemsById.has(shown.id)) window.open(shown.url, "_blank");
+    "display:none;width:100%;height:100%;object-fit:contain";
+  latestImg.style.transformOrigin = "center center";
+  latestImg.style.willChange = "transform";
+
+  // Gestures: pinch zoom, pan when zoomed, swipe prev/next at 1x,
+  // double-tap toggles 2.5x at the tap point, wheel zooms (desktop).
+  let pinchDist = 0, panLast = null, swipeStartX = null, lastTap = 0, lastTapPos = null;
+  const stagePoint = (t) => {
+    const r = stage.getBoundingClientRect();
+    return { x: t.clientX - r.left - r.width / 2, y: t.clientY - r.top - r.height / 2 };
   };
-  let touchStartX = null;
-  latestImg.addEventListener("touchstart", (e) => {
-    touchStartX = e.changedTouches?.[0]?.clientX ?? null;
+  stage.style.touchAction = "none";
+  stage.addEventListener("touchstart", (e) => {
+    const ts = e.changedTouches;
+    if (e.touches.length === 2) {
+      pinchDist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      panLast = null; swipeStartX = null;
+    } else if (ts?.[0]) {
+      panLast = { x: ts[0].clientX, y: ts[0].clientY };
+      swipeStartX = ts[0].clientX;
+    }
   }, { passive: true });
-  latestImg.addEventListener("touchend", (e) => {
-    const endX = e.changedTouches?.[0]?.clientX;
-    if (touchStartX === null || endX === undefined) return;
-    const dx = endX - touchStartX;
-    touchStartX = null;
-    if (Math.abs(dx) > 40) step(dx < 0 ? 1 : -1);
+  stage.addEventListener("touchmove", (e) => {
+    if (e.touches.length === 2 && pinchDist > 0) {
+      const dist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      const mid = stagePoint({
+        clientX: (e.touches[0].clientX + e.touches[1].clientX) / 2,
+        clientY: (e.touches[0].clientY + e.touches[1].clientY) / 2,
+      });
+      zoomAt(mid.x, mid.y, dist / pinchDist);
+      pinchDist = dist;
+      e.preventDefault();
+    } else if (zoomScale > 1 && panLast && e.changedTouches?.[0]) {
+      const t = e.changedTouches[0];
+      zoomX += t.clientX - panLast.x;
+      zoomY += t.clientY - panLast.y;
+      panLast = { x: t.clientX, y: t.clientY };
+      clampZoom();
+      applyZoom();
+      e.preventDefault();
+    }
+  }, { passive: false });
+  stage.addEventListener("touchend", (e) => {
+    const t = e.changedTouches?.[0];
+    if (e.touches.length === 0) pinchDist = 0;
+    if (!t) return;
+    const moved = panLast ? Math.hypot(t.clientX - panLast.x, t.clientY - panLast.y) : 99;
+    if (zoomScale === 1 && swipeStartX !== null && Math.abs(t.clientX - swipeStartX) > 40) {
+      step(t.clientX - swipeStartX < 0 ? 1 : -1);
+      swipeStartX = null; panLast = null;
+      return;
+    }
+    if (moved < 12) {
+      const now = Date.now();
+      if (now - lastTap < 320 && lastTapPos &&
+          Math.hypot(t.clientX - lastTapPos.x, t.clientY - lastTapPos.y) < 40) {
+        const pt = stagePoint(t);
+        if (zoomScale > 1) resetZoom();
+        else zoomAt(pt.x, pt.y, 2.5);
+        lastTap = 0; lastTapPos = null;
+      } else {
+        lastTap = now;
+        lastTapPos = { x: t.clientX, y: t.clientY };
+      }
+    }
+    swipeStartX = null; panLast = null;
   }, { passive: true });
+  stage.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const pt = stagePoint(e);
+    zoomAt(pt.x, pt.y, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+  }, { passive: false });
+  stage.addEventListener("dblclick", (e) => {
+    const pt = stagePoint(e);
+    if (zoomScale > 1) resetZoom();
+    else zoomAt(pt.x, pt.y, 2.5);
+  });
 
   const chip = (extra = "") =>
     "position:absolute;display:flex;align-items:center;gap:6px;padding:8px 12px;border-radius:999px;" +
@@ -957,18 +1055,26 @@ function buildUi() {
     `<div style="font-size:14px;font-weight:600;color:${T.text2}">Buffer is empty</div>` +
     `<div style="font-size:12px;color:${T.text3};max-width:270px;line-height:1.5">Queue a workflow ending in Display Only Image. Images land here, in RAM only — nothing written to disk.</div>`;
 
-  stage.append(latestImg, emptyState, statePill, latestName, prevBtn, nextBtn);
+  const expandBtn = iconBtn("expand", "Open full-size in a new tab", () => {
+    const shown = shownItem();
+    if (shown && itemsById.has(shown.id)) window.open(shown.url, "_blank");
+  }, 40);
+  expandBtn.style.cssText +=
+    `;position:absolute;right:10px;bottom:10px;border-radius:50%;` +
+    `background:rgba(10,11,13,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);` +
+    `border:1px solid ${T.hairline};color:${T.text}`;
+  stage.append(latestImg, emptyState, statePill, latestName, prevBtn, nextBtn, expandBtn);
 
   // Action dock: shown-image actions in the thumb zone.
   dock = document.createElement("div");
-  dock.style.cssText = "flex:none;display:flex;gap:8px;padding:0 12px 10px;max-width:504px;width:100%;margin:0 auto;box-sizing:border-box";
+  dock.style.cssText = "flex:none;display:flex;gap:8px;padding:8px 12px 8px;max-width:504px;width:100%;margin:0 auto;box-sizing:border-box";
   const dockBtn = (name, label, fn, opts = {}) => {
     const b = document.createElement("button");
     b.setAttribute("aria-label", label);
     b.title = label;
     b.onclick = fn;
     b.style.cssText =
-      "flex:1;height:54px;border-radius:14px;border:1px solid " +
+      "flex:1;height:50px;border-radius:14px;border:1px solid " +
       (opts.primary ? "transparent" : T.hairline) +
       ";display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer;font-family:inherit;" +
       `background:${opts.primary ? T.accent : opts.danger ? "rgba(255,92,92,.10)" : T.surface};` +
@@ -992,12 +1098,12 @@ function buildUi() {
   thumbs = document.createElement("div");
   thumbs.style.cssText =
     "flex:none;display:flex;flex-direction:row;flex-wrap:nowrap;gap:8px;overflow-x:auto;overflow-y:hidden;" +
-    "padding:6px 12px 12px;scrollbar-width:none;overscroll-behavior:contain;justify-content:safe center;" +
+    "padding:2px 12px 8px;scrollbar-width:none;overscroll-behavior:contain;justify-content:safe center;" +
     "";
 
   statusLabel = document.createElement("div");
   statusLabel.style.cssText =
-    `flex:none;padding:0 12px 10px;font-size:11px;color:${T.text3};font-variant-numeric:tabular-nums`;
+    `flex:none;padding:0 12px 7px;font-size:10.5px;color:${T.text3};font-variant-numeric:tabular-nums`;
 
   toast = document.createElement("div");
   toast.setAttribute("aria-live", "polite");
@@ -1007,7 +1113,7 @@ function buildUi() {
   toastText.style.cssText = "overflow:hidden;text-overflow:ellipsis";
   toast.append(toastIcon, toastText);
   toast.style.cssText =
-    "position:absolute;left:50%;transform:translateX(-50%);bottom:calc(196px + env(safe-area-inset-bottom,0px));z-index:5;display:none;pointer-events:none;" +
+    "position:absolute;left:50%;transform:translateX(-50%);bottom:calc(172px + env(safe-area-inset-bottom,0px));z-index:5;display:none;pointer-events:none;" +
     "align-items:center;gap:8px;padding:9px 14px;border-radius:999px;max-width:88%;" +
     `background:${T.surfaceHi};border:1px solid ${T.hairline};box-shadow:0 10px 30px rgba(0,0,0,.55);` +
     `font-size:12.5px;color:${T.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis`;
@@ -1039,7 +1145,7 @@ function buildUi() {
 
   const applyLayout = () => {
     const short = window.innerHeight < 560;
-    panel.style.height = short ? "100dvh" : "min(92dvh,920px)";
+    panel.style.height = short ? "100dvh" : "min(96dvh,980px)";
     panel.style.borderRadius = short ? "0" : "20px 20px 0 0";
     statusLabel.style.display = short ? "none" : "block";
   };

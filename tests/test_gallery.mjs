@@ -70,6 +70,7 @@ class El {
   querySelector() { if (!this._span) this._span = new El("span"); return this._span; }
   setAttribute(k, v) { this.attrs[k] = v; }
   addEventListener(name, fn) { (this.listeners ||= {})[name] = fn; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 600 }; }
   remove() {}
   click() { if (this.onclick) this.onclick(); }
 }
@@ -179,6 +180,18 @@ await thumbRm(2).onclick(); await flush();
 check("removing pinned c falls back to latest d", shown() === "d.png · 3 / 3");
 const removeCall = globalThis.__calls.find((c) => c.path.startsWith("/display_only/remove/"));
 check("remove POST carries CSRF header", removeCall?.headers["X-Display-Only"] === "1");
+
+// Zoom: dblclick toggles 2.5x, wheel zooms, stepping resets.
+const stageImg = stage.children[0];
+stage.listeners.dblclick({ clientX: 200, clientY: 300 });
+check("double-tap zooms to 2.5x", stageImg.style.transform.includes("scale(2.5)"), stageImg.style.transform);
+stage.listeners.dblclick({ clientX: 200, clientY: 300 });
+check("double-tap again resets", stageImg.style.transform === "");
+stage.listeners.wheel({ clientX: 200, clientY: 300, deltaY: -100, preventDefault() {} });
+check("wheel zooms in", stageImg.style.transform.includes("scale(1.15)"), stageImg.style.transform);
+prevBtn.click(); await flush();
+check("stepping to another image resets zoom", stageImg.style.transform === "");
+nextBtn.click(); await flush();
 
 clearBtn.click(); await flush(1);
 check("clear first tap only arms", thumbs.children.length === 3);
