@@ -164,18 +164,29 @@ async function scenario(server) {
   await globalThis.__ext.setup();
   await flush();
   const [button, panel] = document.body.children;
-  const header = panel.children[0];
+  function findAll(el, pred, out = []) {
+    if (pred(el)) out.push(el);
+    for (const c of el.children || []) findAll(c, pred, out);
+    return out;
+  }
+  const byLabel = (label) =>
+    findAll(panel, (e) => e.attrs?.["aria-label"] === label)[0];
+  const stage = panel.children[2];
+  const thumbs = panel.children[4];
+  const realClear = byLabel("Clear all (empties server RAM)");
   return {
     button, panel, api,
-    latestName: panel.children[2],
-    status: panel.children[3],
-    thumbs: panel.children[4],
-    refreshBtn: header.children[4],
-    clearBtn: header.children[6],
-    shown: () => panel.children[2].textContent,
-    count: () => panel.children[4].children.length,
+    latestName: stage.children[3],
+    status: panel.children[5],
+    toast: panel.children[6],
+    thumbs,
+    refreshBtn: byLabel("Refresh"),
+    // Clear is two-tap arm in the UI; tests exercise the full gesture.
+    clearBtn: { onclick: () => { realClear.click(); return realClear.onclick(); } },
+    shown: () => stage.children[3].textContent,
+    count: () => thumbs.children.length,
     fire: (meta) => api.listeners["display_only_image"]({ detail: meta }),
-    thumbRm: (i) => panel.children[4].children[i].children[1].children[1],
+    thumbRm: (i) => ({ onclick: async () => { thumbs.children[i].children[0].click(); await byLabel("Discard").onclick(); } }),
   };
 }
 
@@ -230,8 +241,8 @@ const check = (label, cond, extra = "") => {
   const ui = await scenario(s);
   await ui.clearBtn.onclick(); await flush();
   check("R4 failed clear restores images", ui.count() === 2, ui.shown());
-  check("R4 failed clear surfaces error", ui.status.textContent.includes("Clear failed"),
-    ui.status.textContent);
+  check("R4 failed clear surfaces error", ui.toast.children[1].textContent.includes("Couldn't clear"),
+    ui.toast.children[1].textContent);
 }
 
 // Unknown clear, applied server-side: stays empty.

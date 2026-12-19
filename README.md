@@ -24,15 +24,17 @@ This pack takes the other trade:
   on an adaptive poll (5 s with the panel open, 30 s closed,
   exponential backoff while the server is unreachable). A missed
   event costs at most one poll interval instead of the image.
-- A floating gallery panel (bottom-right "Display-only" button)
-  shows one image large with position (`3/12`), thumbnails of the
-  buffer, prev/next (buttons or arrow keys, Esc closes), copy to
-  clipboard, click-to-open full-size, per-image download/discard,
-  download-shown, and clear-all. Discard/clear also wipe the server
-  buffer. Thumbnails are downscaled in the browser; downloads are
-  the original encoded bytes, named
+- The **Buffer** review surface: a bottom-sheet panel (launcher is
+  a latest-thumbnail tile with a count badge) showing one image
+  large, a filmstrip of the buffer, and a thumb-zone action dock
+  (discard / copy / pin / download). A LIVE/PINNED pill shows
+  follow state and position (`3 / 12`); swipe or chevrons step,
+  arrow keys work, Esc or swipe-down on the grabber closes.
+  Clear-all is a two-tap arm in the top bar. Discard/clear also
+  wipe the server buffer. Thumbnails are downscaled in the
+  browser; downloads are the original encoded bytes, named
   `<prefix>_<YYYYMMDD-HHMMSS>_<counter>.<ext>`.
-- Clear/discard confirm in the status line once the server has
+- Clear/discard confirm by toast once the server has
   actually emptied its RAM; failures roll back and resync instead of
   silently resurrecting. The client state model (tombstones,
   epoch/version/boot protocol, single-flight fetches) is specified

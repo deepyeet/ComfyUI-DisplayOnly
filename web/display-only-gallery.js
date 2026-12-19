@@ -100,27 +100,36 @@ function fmtBytes(n) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function setTransientStatus(text, ms = 6000) {
-  transientStatus = { text, until: Date.now() + ms };
-  renderStatus();
-  setTimeout(renderStatus, ms + 50);
+function setTransientStatus(text, kind = "check", ms = kind === "alert" ? 6000 : 3500) {
+  transientStatus = { text, kind, until: Date.now() + ms };
+  renderToast();
+  setTimeout(renderToast, ms + 50);
+}
+
+function renderToast() {
+  if (typeof toast === "undefined" || !toast) return;
+  if (transientStatus && Date.now() < transientStatus.until) {
+    const color = transientStatus.kind === "alert" ? "#ff5c5c" : "#3ddc84";
+    toastIcon.style.color = color;
+    toastIcon.innerHTML = icon(transientStatus.kind === "alert" ? "alert" : "check", 15);
+    toastText.textContent = transientStatus.text;
+    toast.style.display = "flex";
+    return;
+  }
+  transientStatus = null;
+  toast.style.display = "none";
 }
 
 function renderStatus() {
   if (!statusLabel) return;
-  if (transientStatus && Date.now() < transientStatus.until) {
-    statusLabel.textContent = transientStatus.text;
-    return;
-  }
-  transientStatus = null;
   const items = orderedItems();
   const bytes = items.reduce((sum, i) => sum + (i.bytes || 0), 0);
-  statusLabel.textContent =
-    `${items.length} image${items.length === 1 ? "" : "s"} · ` +
-    `${fmtBytes(bytes)} shown` +
-    (serverInfo?.ttl_seconds
-      ? ` · auto-expire ${Math.round(serverInfo.ttl_seconds / 60)} min`
-      : "");
+  statusLabel.textContent = items.length
+    ? `${items.length} image${items.length === 1 ? "" : "s"} · ${fmtBytes(bytes)} in RAM · nothing written to disk` +
+      (serverInfo?.ttl_seconds
+        ? ` · auto-expire ${Math.round(serverInfo.ttl_seconds / 60)} min`
+        : "")
+    : "Nothing held in memory · nothing written to disk";
 }
 
 // --- fetching ---------------------------------------------------------------
@@ -463,13 +472,14 @@ async function clearAll() {
       render();
       setTransientStatus(
         deletedShown
-          ? `Cleared ${deletedShown} shown image${deletedShown === 1 ? "" : "s"} — server RAM emptied.`
-          : "Buffer cleared — server RAM is empty."
+          ? `Buffer cleared — server RAM emptied (${deletedShown} removed).`
+          : "Buffer cleared — server RAM is empty.",
+        "check"
       );
       requestSync();
     } else if (result.kind === "http") {
       rollbackTombstones(op);
-      setTransientStatus(`Clear failed (HTTP ${result.status}) — resyncing.`);
+      setTransientStatus(`Couldn't clear (HTTP ${result.status}) — resyncing.`, "alert");
       requestSync();
     } else {
       // Unknown outcome: keep tombstones tagged for reconciliation;
@@ -480,7 +490,7 @@ async function clearAll() {
           t.epoch = preEpoch;
         }
       }
-      setTransientStatus("Clear outcome unknown — resyncing to check.");
+      setTransientStatus("Clear outcome unknown — resyncing to check.", "alert");
       requestSync();
     }
   } finally {
@@ -499,21 +509,71 @@ async function removeItem(item) {
     adoptMutationResponse(result.data);
     setTransientStatus(
       result.data.ok === false
-        ? `${item.filename} was already gone from server RAM.`
-        : `Discarded ${item.filename} — removed from server RAM.`
+        ? "Already gone from server RAM."
+        : "Discarded — removed from server RAM.",
+      "check"
     );
     requestSync();
   } else if (result.kind === "http") {
     rollbackTombstones(op);
-    setTransientStatus(`Discard failed (HTTP ${result.status}) — resyncing.`);
+    setTransientStatus(`Couldn't discard (HTTP ${result.status}) — resyncing.`, "alert");
     requestSync();
   } else {
     // Unknown: lift the tombstone and let the authoritative list
     // decide -- if the remove applied, the id is simply absent.
     rollbackTombstones(op);
-    setTransientStatus("Discard outcome unknown — resyncing to check.");
+    setTransientStatus("Discard outcome unknown — resyncing to check.", "alert");
     requestSync();
   }
+}
+
+// --- design tokens & icons ----------------------------------------------------
+// "Buffer" review surface: image is the UI, chrome at the edges, one
+// amber accent, neutral icon controls, actions in the thumb zone.
+
+const T = {
+  bg: "rgba(16,17,20,.96)",
+  matte: "#08090b",
+  surface: "#1b1d22",
+  surfaceHi: "#26292f",
+  hairline: "rgba(255,255,255,.09)",
+  text: "#f2f3f5",
+  text2: "#9aa0aa",
+  text3: "#8a919c",
+  accent: "#ffb224",
+  live: "#3ddc84",
+  danger: "#ff5c5c",
+};
+
+const ICONS = {
+  stack: '<rect x="7" y="7" width="13" height="13" rx="2"/><path d="M4 15V6a2 2 0 0 1 2-2h9"/>',
+  chevL: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
+  chevR: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  download: '<path d="M12 4v10.5m0 0L8 10.5m4 4l4-4"/><path d="M4.5 19.5h15"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20.5 3.5v4.5H16"/>',
+  trash: '<path d="M4 7h16M9.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v2m3.2 0l-.7 11.1a2 2 0 0 1-2 1.9H9a2 2 0 0 1-2-1.9L6.3 7"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  pin: '<path d="M9 4h6l-1.2 6.5L17 14H7l3.2-3.5z"/><path d="M12 14v6.5"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  alert: '<path d="M12 4L2.8 19.5h18.4z"/><path d="M12 10v4.2"/><circle cx="12" cy="17.2" r=".4" fill="currentColor"/>',
+  shield: '<path d="M12 3l7 2.6v5.6c0 4.6-3 7.7-7 9.3-4-1.6-7-4.7-7-9.3V5.6z"/>',
+};
+
+function icon(name, size = 19) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+}
+
+function iconBtn(name, label, fn, size = 38) {
+  const b = document.createElement("button");
+  b.innerHTML = icon(name);
+  b.title = label;
+  b.setAttribute("aria-label", label);
+  b.onclick = fn;
+  b.style.cssText =
+    `width:${size}px;height:${size}px;flex:none;display:flex;align-items:center;justify-content:center;` +
+    `border:0;border-radius:10px;background:transparent;color:${T.text2};cursor:pointer;padding:0`;
+  return b;
 }
 
 // --- rendering ----------------------------------------------------------------
@@ -528,33 +588,73 @@ function render() {
   if (!button) return;
   const items = orderedItems();
   const shown = shownItem();
-  countLabel.textContent = items.length ? ` (${items.length})` : "";
+  const latest = items[items.length - 1];
+  const pinned = Boolean(selectedId && shown);
+
+  // Launcher: latest thumbnail + count badge.
+  countLabel.textContent = items.length ? String(items.length) : "";
+  countLabel.style.display = items.length ? "flex" : "none";
+  button.setAttribute(
+    "aria-label",
+    `Open Buffer, ${items.length} image${items.length === 1 ? "" : "s"}`
+  );
+  const fabSrc = latest ? latest.thumbUrl || latest.url : "";
+  if (fabImg.dataset.src !== fabSrc) {
+    fabImg.dataset.src = fabSrc;
+    fabImg.src = fabSrc;
+    fabImg.style.display = fabSrc ? "block" : "none";
+    fabIcon.style.display = fabSrc ? "none" : "flex";
+  }
+  metaLabel.textContent = items.length
+    ? `${items.length} · ${fmtBytes(items.reduce((s, i) => s + (i.bytes || 0), 0))} RAM`
+    : "RAM only";
   renderStatus();
+
   const signature =
     items.map((i) => i.id).join(",") +
     "|" + (shown ? shown.id : "") +
     "|" + (selectedId || "");
   if (signature === lastSignature) return; // no change: no DOM churn
   lastSignature = signature;
+  if (clearArmed) disarmClear(); // count may have changed under the arm
 
+
+  // Stage.
   if (latestImg.dataset.shownId !== (shown ? shown.id : "")) {
     latestImg.dataset.shownId = shown ? shown.id : "";
     latestImg.src = shown ? shown.url : "";
   }
   latestImg.style.display = shown ? "block" : "none";
-  const latest = items[items.length - 1];
+  emptyState.style.display = shown ? "none" : "flex";
   const pos = shown ? items.indexOf(shown) + 1 : 0;
-  latestName.textContent = shown
-    ? `${shown.filename} · ${pos}/${items.length}` +
-      (selectedId && shown !== latest
-        ? " (pinned — click the newest thumbnail to follow new images)"
-        : "")
-    : "No images yet. Queue a workflow ending in Display Only Image.";
+  latestName.textContent = shown ? shown.filename : "";
+  latestName.title = shown ? shown.filename : "";
+  latestName.style.display = shown ? "block" : "none";
+  statePill.innerHTML = pinned
+    ? `${icon("pin", 12)}<span>PINNED · ${pos} / ${items.length}</span><span style="opacity:.65">resume</span>`
+    : `<span style="width:6px;height:6px;border-radius:50%;background:${T.live};flex:none"></span><span>LIVE · ${pos} / ${items.length}</span>`;
+  statePill.style.color = pinned ? T.accent : T.text;
+  statePill.style.display = shown ? "flex" : "none";
+  prevBtn.style.opacity = pos <= 1 ? ".25" : "1";
+  prevBtn.style.pointerEvents = pos <= 1 ? "none" : "auto";
+  nextBtn.style.opacity = pos >= items.length ? ".25" : "1";
+  nextBtn.style.pointerEvents = pos >= items.length ? "none" : "auto";
+  pinDockLabel.textContent = pinned ? "Follow" : "Pin";
+  pinDockBtn.style.color = pinned ? T.accent : T.text;
+  dock.style.opacity = shown ? "1" : ".35";
+  dock.style.pointerEvents = shown ? "auto" : "none";
+  for (const b of dock.children) b.disabled = !shown;
 
+  // Filmstrip.
   thumbs.replaceChildren(
     ...items.map((item) => {
+      const isShown = shown && item.id === shown.id;
       const wrap = document.createElement("div");
-      wrap.style.cssText = "display:flex;flex-direction:column;gap:4px;width:76px;flex:none";
+      wrap.style.cssText =
+        "position:relative;width:64px;height:64px;flex:none;border-radius:10px;overflow:hidden;background:#111;" +
+        (isShown
+          ? `outline:2px solid ${T.accent};outline-offset:2px`
+          : "opacity:.55");
       const img = document.createElement("img");
       img.src = item.thumbUrl || item.url;
       img.alt = item.filename;
@@ -562,11 +662,8 @@ function render() {
       img.setAttribute("role", "button");
       img.setAttribute("aria-label", `Show ${item.filename} large`);
       img.style.cssText =
-        "width:76px;height:76px;object-fit:cover;border-radius:6px;cursor:pointer;background:#111" +
-        (shown && item.id === shown.id
-          ? ";outline:2px solid #2b6cb0;outline-offset:1px"
-          : "");
-      img.title = "Show large";
+        "width:64px;height:64px;object-fit:cover;display:block;cursor:pointer";
+      img.title = item.filename;
       const pin = () => {
         const ordered = orderedItems();
         selectedId =
@@ -580,35 +677,34 @@ function render() {
           pin();
         }
       };
-      const row = document.createElement("div");
-      row.style.cssText = "display:flex;gap:4px";
-      const dl = document.createElement("a");
-      dl.href = item.url;
-      dl.download = item.filename;
-      dl.textContent = "Download";
-      dl.style.cssText =
-        "flex:1;text-align:center;padding:6px 0;border-radius:6px;background:#2b6cb0;color:#fff;text-decoration:none;font-size:13px";
-      const rm = document.createElement("button");
-      rm.textContent = "✕";
-      rm.title = "Discard (also removes from server RAM)";
-      rm.setAttribute("aria-label", `Discard ${item.filename}`);
-      rm.style.cssText =
-        "padding:6px 10px;border:0;border-radius:6px;background:#444;color:#fff;cursor:pointer";
-      rm.onclick = () => removeItem(item);
-      row.append(dl, rm);
-      wrap.append(img, row);
+      wrap.append(img);
+      if (latest && item.id === latest.id && pinned) {
+        const dot = document.createElement("div");
+        dot.style.cssText =
+          `position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:${T.live};box-shadow:0 0 0 2px rgba(0,0,0,.45)`;
+        wrap.append(dot);
+      }
       return wrap;
     })
   );
-  // Keep the shown thumbnail visible in the strip without the user
-  // scrolling: following jumps to the newest (rightmost).
+  thumbs.style.display = items.length ? "flex" : "none";
   const shownIdx = shown ? items.indexOf(shown) : -1;
   const shownEl = shownIdx >= 0 ? thumbs.children[shownIdx] : null;
-  if (shownEl?.scrollIntoView) {
-    shownEl.scrollIntoView({ block: "nearest", inline: "nearest" });
-  } else if (!selectedId) {
-    thumbs.scrollLeft = thumbs.scrollWidth;
+  if (shownEl && shown.id !== lastScrolledId) {
+    lastScrolledId = shown.id;
+    if (thumbs.scrollTo) {
+      thumbs.scrollTo({
+        left: shownEl.offsetLeft - (thumbs.clientWidth - 64) / 2,
+        behavior: "smooth",
+      });
+    }
   }
+  const overflows = thumbs.scrollWidth > thumbs.clientWidth;
+  const mask = overflows
+    ? "linear-gradient(90deg,transparent,#000 14px,#000 calc(100% - 14px),transparent)"
+    : "none";
+  thumbs.style.maskImage = mask;
+  thumbs.style.webkitMaskImage = mask;
 }
 
 function step(delta) {
@@ -623,10 +719,22 @@ function step(delta) {
   render();
 }
 
+function togglePin() {
+  const shown = shownItem();
+  if (!shown) return;
+  selectedId = selectedId ? null : shown.id;
+  render();
+}
+
+function discardShown() {
+  const shown = shownItem();
+  if (shown) removeItem(shown);
+}
+
 function downloadShown() {
   const shown = shownItem();
   if (!shown || !itemsById.has(shown.id)) {
-    setTransientStatus("That image is no longer in the buffer.");
+    setTransientStatus("That image is no longer in the buffer.", "alert");
     return;
   }
   const a = document.createElement("a");
@@ -640,7 +748,7 @@ function downloadShown() {
 async function copyShown() {
   const shown = shownItem();
   if (!shown || !navigator.clipboard?.write) {
-    setTransientStatus("Clipboard copy not available in this browser.");
+    setTransientStatus("Clipboard copy not available in this browser.", "alert");
     return;
   }
   try {
@@ -655,9 +763,9 @@ async function copyShown() {
       blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
     }
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-    setTransientStatus(`Copied ${shown.filename} to clipboard.`);
+    setTransientStatus("Copied to clipboard.", "check");
   } catch (e) {
-    setTransientStatus("Copy failed — use Download instead.");
+    setTransientStatus("Copy failed — use Download instead.", "alert");
   }
 }
 
@@ -698,7 +806,7 @@ async function poll(gen) {
   if (gen !== pollGen) return; // superseded while syncing; timer owns loop
   if (result === "fail") {
     backoffMs = Math.min(60000, backoffMs ? backoffMs * 2 : 5000);
-    setTransientStatus("Server unreachable — retrying…", backoffMs);
+    setTransientStatus("Connection lost — retrying…", "alert", backoffMs);
     schedulePoll(backoffMs);
   } else {
     backoffMs = 0;
@@ -708,62 +816,92 @@ async function poll(gen) {
 
 // --- UI -----------------------------------------------------------------------
 
+let fabImg, fabIcon, metaLabel, stage, statePill;
+let prevBtn, nextBtn, emptyState, dock, pinDockBtn, pinDockLabel, toast;
+let clearBtn, clearArmed = false, clearArmTimer = null, lastScrolledId = null;
+let toastIcon, toastText;
+
+function setPanelOpen(open) {
+  if (!open && clearArmed) disarmClear();
+  panel.style.display = open ? "flex" : "none";
+  button.style.display = open ? "none" : "block";
+  if (open) {
+    requestSync();
+    schedulePoll(5000);
+  }
+}
+
 function buildUi() {
+  // Launcher: latest-thumbnail tile + count badge.
   button = document.createElement("button");
   button.style.cssText =
-    "position:fixed;right:12px;bottom:12px;z-index:10000;padding:10px 14px;border:0;border-radius:999px;background:#1a202c;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.45);cursor:pointer;font-size:14px";
-  button.innerHTML = "Display-only<span></span>";
-  button.setAttribute("aria-label", "Toggle display-only image gallery");
-  countLabel = button.querySelector("span");
-  button.onclick = () => {
-    const opening = !panelOpen();
-    panel.style.display = opening ? "flex" : "none";
-    if (opening) {
-      requestSync();
-      schedulePoll(5000);
-    }
-  };
+    `position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:10000;` +
+    `width:52px;height:52px;border-radius:14px;border:1px solid ${T.hairline};background:${T.surface};` +
+    `box-shadow:0 8px 28px rgba(0,0,0,.55);cursor:pointer;padding:0;overflow:visible`;
+  fabImg = document.createElement("img");
+  fabImg.alt = "";
+  fabImg.style.cssText =
+    "display:none;width:100%;height:100%;object-fit:cover;border-radius:13px";
+  fabIcon = document.createElement("span");
+  fabIcon.innerHTML = icon("shield", 22);
+  fabIcon.style.cssText =
+    `display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:${T.text2}`;
+  countLabel = document.createElement("span");
+  countLabel.style.cssText =
+    `position:absolute;top:-7px;right:-7px;min-width:20px;height:20px;padding:0 5px;border-radius:999px;` +
+    `background:${T.accent};color:#1a1200;font-size:11px;font-weight:700;display:none;align-items:center;justify-content:center;` +
+    `font-variant-numeric:tabular-nums;box-shadow:0 2px 8px rgba(0,0,0,.5)`;
+  button.append(fabImg, fabIcon, countLabel);
+  button.title = "Buffer — display-only images (RAM only)";
+  button.onclick = () => setPanelOpen(true);
 
+  // Panel: bottom sheet.
   panel = document.createElement("div");
   panel.style.cssText =
-    "position:fixed;left:8px;right:8px;bottom:60px;z-index:10000;display:none;flex-direction:column;height:min(82dvh,900px);overflow:hidden;background:rgba(20,22,28,.97);color:#eee;border:1px solid #444;border-radius:12px;padding:12px;box-shadow:0 4px 24px rgba(0,0,0,.55);font-family:sans-serif";
+    `position:fixed;left:0;right:0;bottom:0;z-index:10000;display:none;flex-direction:column;` +
+    `height:min(92dvh,920px);max-width:760px;margin:0 auto;overflow:hidden;` +
+    `background:${T.bg};` +
+    `color:${T.text};border:1px solid ${T.hairline};border-bottom:0;border-radius:20px 20px 0 0;` +
+    `box-shadow:0 -12px 48px rgba(0,0,0,.6);font-family:inherit;` +
+    `padding-bottom:env(safe-area-inset-bottom,0px)`;
   panel.style.display = "none";
 
+  const grabber = document.createElement("div");
+  grabber.style.cssText =
+    "flex:none;width:36px;height:4px;border-radius:2px;background:rgba(255,255,255,.25);margin:8px auto 2px";
+
+  // Top bar: identity + session actions.
   const header = document.createElement("div");
   header.style.cssText =
-    "display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;flex:none";
-  const title = document.createElement("strong");
-  title.textContent = "Display-only images (server RAM)";
-  title.style.cssText = "flex:1;min-width:180px";
-  const mkBtn = (label, fn, aria) => {
-    const b = document.createElement("button");
-    b.textContent = label;
-    b.onclick = fn;
-    if (aria) b.setAttribute("aria-label", aria);
-    b.style.cssText =
-      "padding:8px 12px;border:0;border-radius:8px;background:#2b6cb0;color:#fff;cursor:pointer";
-    return b;
-  };
-  const clearBtn = mkBtn("Clear all", clearAll);
-  clearBtn.style.background = "#742a2a";
-  const closeBtn = mkBtn("Close", () => (panel.style.display = "none"));
-  closeBtn.style.background = "#444";
-  header.append(
-    title,
-    mkBtn("‹ Prev", () => step(-1), "Show previous image"),
-    mkBtn("Next ›", () => step(1), "Show next image"),
-    mkBtn("Copy", copyShown, "Copy shown image to clipboard"),
-    mkBtn("Refresh", () => requestSync()),
-    mkBtn("Download shown", downloadShown),
-    clearBtn,
-    closeBtn
-  );
+    `flex:none;display:flex;align-items:center;gap:4px;padding:4px 8px 8px 16px;border-bottom:1px solid ${T.hairline}`;
+  const titleWrap = document.createElement("div");
+  titleWrap.style.cssText = "flex:1;min-width:0;display:flex;align-items:baseline;gap:8px";
+  const title = document.createElement("span");
+  title.textContent = "Buffer";
+  title.style.cssText = "font-size:15px;font-weight:650;letter-spacing:.01em";
+  metaLabel = document.createElement("span");
+  metaLabel.style.cssText =
+    `font-size:11px;color:${T.text3};font-variant-numeric:tabular-nums;white-space:nowrap`;
+  titleWrap.append(title, metaLabel);
+  const refreshBtn = iconBtn("refresh", "Refresh", () => requestSync(), 44);
+  clearBtn = iconBtn("trash", "Clear all (empties server RAM)", onClearTap, 44);
+  clearBtn.style.width = "82px";
+  clearBtn.style.gap = "5px";
+  clearBtn.innerHTML = icon("trash", 17) + '<span style="font-size:12px;font-weight:600">Clear</span>';
+  const closeBtn = iconBtn("close", "Close", () => setPanelOpen(false), 44);
+  header.append(titleWrap, refreshBtn, clearBtn, closeBtn);
 
+
+  // Stage with overlays.
+  stage = document.createElement("div");
+  stage.style.cssText =
+    `position:relative;flex:1 1 auto;min-height:0;margin:12px;background:${T.matte};` +
+    `border:1px solid ${T.hairline};border-radius:14px;overflow:hidden`;
   latestImg = document.createElement("img");
   latestImg.alt = "Display-only image";
   latestImg.title = "Open full-size in a new tab";
   latestImg.style.cssText =
-    "display:none;flex:1 1 auto;min-height:0;width:100%;object-fit:contain;margin:0 auto;border-radius:8px;background:#111;cursor:zoom-in;touch-action:pan-y";
+    "display:none;width:100%;height:100%;object-fit:contain;cursor:zoom-in;touch-action:pan-y";
   latestImg.onclick = () => {
     const shown = shownItem();
     if (shown && itemsById.has(shown.id)) window.open(shown.url, "_blank");
@@ -779,18 +917,134 @@ function buildUi() {
     touchStartX = null;
     if (Math.abs(dx) > 40) step(dx < 0 ? 1 : -1);
   }, { passive: true });
+
+  const chip = (extra = "") =>
+    "position:absolute;display:flex;align-items:center;gap:6px;padding:8px 12px;border-radius:999px;" +
+    `background:rgba(10,11,13,.62);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);` +
+    `border:1px solid ${T.hairline};font-size:11px;font-weight:600;letter-spacing:.06em;` + extra;
+  statePill = document.createElement("button");
+  statePill.style.cssText = chip("top:10px;left:10px;cursor:pointer;font-family:inherit");
+  statePill.title = "Following newest / pinned — tap to resume following";
+  statePill.setAttribute("aria-label", "Follow state; tap to resume following newest");
+  statePill.onclick = () => {
+    if (selectedId) {
+      selectedId = null;
+      render();
+    }
+  };
   latestName = document.createElement("div");
   latestName.style.cssText =
-    "flex:none;text-align:center;margin:8px 0 4px;color:#bbb;font-size:13px;word-break:break-all";
-  statusLabel = document.createElement("div");
-  statusLabel.style.cssText =
-    "flex:none;text-align:center;margin:0 0 8px;color:#888;font-size:12px";
+    "position:absolute;left:10px;bottom:10px;max-width:55%;padding:5px 10px;border-radius:8px;" +
+    `background:rgba(10,11,13,.62);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);` +
+    `border:1px solid ${T.hairline};font-size:11px;color:${T.text2};` +
+    "font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
+  const navBtn = (name, label, delta, side) => {
+    const b = iconBtn(name, label, () => step(delta), 44);
+    b.style.cssText +=
+      `;position:absolute;top:50%;transform:translateY(-50%);${side}:10px;border-radius:50%;` +
+      `background:rgba(10,11,13,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);` +
+      `border:1px solid ${T.hairline};color:${T.text}`;
+    return b;
+  };
+  prevBtn = navBtn("chevL", "Show previous image", -1, "left");
+  nextBtn = navBtn("chevR", "Show next image", 1, "right");
+
+  emptyState = document.createElement("div");
+  emptyState.style.cssText =
+    "position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:24px;text-align:center";
+  emptyState.innerHTML =
+    `<span style="color:${T.text3}">${icon("shield", 30)}</span>` +
+    `<div style="font-size:14px;font-weight:600;color:${T.text2}">Buffer is empty</div>` +
+    `<div style="font-size:12px;color:${T.text3};max-width:270px;line-height:1.5">Queue a workflow ending in Display Only Image. Images land here, in RAM only — nothing written to disk.</div>`;
+
+  stage.append(latestImg, emptyState, statePill, latestName, prevBtn, nextBtn);
+
+  // Action dock: shown-image actions in the thumb zone.
+  dock = document.createElement("div");
+  dock.style.cssText = "flex:none;display:flex;gap:8px;padding:0 12px 10px;max-width:504px;width:100%;margin:0 auto;box-sizing:border-box";
+  const dockBtn = (name, label, fn, opts = {}) => {
+    const b = document.createElement("button");
+    b.setAttribute("aria-label", label);
+    b.title = label;
+    b.onclick = fn;
+    b.style.cssText =
+      "flex:1;height:54px;border-radius:14px;border:1px solid " +
+      (opts.primary ? "transparent" : T.hairline) +
+      ";display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer;font-family:inherit;" +
+      `background:${opts.primary ? T.accent : opts.danger ? "rgba(255,92,92,.10)" : T.surface};` +
+      `color:${opts.primary ? "#1a1200" : opts.danger ? T.danger : T.text}`;
+    const lab = document.createElement("span");
+    lab.textContent = label;
+    lab.style.cssText = "font-size:11px;font-weight:600";
+    b.innerHTML = icon(name, 20);
+    b.append(lab);
+    return { btn: b, label: lab };
+  };
+  const discard = dockBtn("trash", "Discard", discardShown, { danger: true });
+  const copy = dockBtn("copy", "Copy", copyShown);
+  const pin = dockBtn("pin", "Pin", togglePin);
+  pinDockBtn = pin.btn;
+  pinDockLabel = pin.label;
+  const download = dockBtn("download", "Download", downloadShown, { primary: true });
+  dock.append(discard.btn, copy.btn, pin.btn, download.btn);
+
+  // Filmstrip.
   thumbs = document.createElement("div");
   thumbs.style.cssText =
-    "flex:none;display:flex;flex-direction:row;flex-wrap:nowrap;gap:8px;overflow-x:auto;overflow-y:hidden;padding:2px 2px 6px;scrollbar-width:thin";
+    "flex:none;display:flex;flex-direction:row;flex-wrap:nowrap;gap:8px;overflow-x:auto;overflow-y:hidden;" +
+    "padding:6px 12px 12px;scrollbar-width:none;overscroll-behavior:contain;justify-content:safe center;" +
+    "";
 
-  panel.append(header, latestImg, latestName, statusLabel, thumbs);
+  statusLabel = document.createElement("div");
+  statusLabel.style.cssText =
+    `flex:none;padding:0 12px 10px;font-size:11px;color:${T.text3};font-variant-numeric:tabular-nums`;
+
+  toast = document.createElement("div");
+  toast.setAttribute("aria-live", "polite");
+  toastIcon = document.createElement("span");
+  toastIcon.style.cssText = "display:flex;flex:none";
+  toastText = document.createElement("span");
+  toastText.style.cssText = "overflow:hidden;text-overflow:ellipsis";
+  toast.append(toastIcon, toastText);
+  toast.style.cssText =
+    "position:absolute;left:50%;transform:translateX(-50%);bottom:calc(196px + env(safe-area-inset-bottom,0px));z-index:5;display:none;pointer-events:none;" +
+    "align-items:center;gap:8px;padding:9px 14px;border-radius:999px;max-width:88%;" +
+    `background:${T.surfaceHi};border:1px solid ${T.hairline};box-shadow:0 10px 30px rgba(0,0,0,.55);` +
+    `font-size:12.5px;color:${T.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis`;
+
+  let grabStartY = null;
+  grabber.style.touchAction = "none";
+  grabber.style.padding = "6px 40px";
+  grabber.style.backgroundClip = "content-box";
+  grabber.addEventListener("touchstart", (e) => {
+    grabStartY = e.changedTouches?.[0]?.clientY ?? null;
+  }, { passive: true });
+  grabber.addEventListener("touchend", (e) => {
+    const endY = e.changedTouches?.[0]?.clientY;
+    if (grabStartY !== null && endY !== undefined && endY - grabStartY > 50) {
+      setPanelOpen(false);
+    }
+    grabStartY = null;
+  }, { passive: true });
+
+  const focusStyle = document.createElement("style");
+  focusStyle.textContent =
+    ".display-only-ui :focus-visible{outline:2px solid #ffb224;outline-offset:2px}";
+  panel.classList?.add("display-only-ui");
+  button.classList?.add("display-only-ui");
+  document.head?.appendChild(focusStyle);
+
+  panel.append(grabber, header, stage, dock, thumbs, statusLabel, toast);
   document.body.append(button, panel);
+
+  const applyLayout = () => {
+    const short = window.innerHeight < 560;
+    panel.style.height = short ? "100dvh" : "min(92dvh,920px)";
+    panel.style.borderRadius = short ? "0" : "20px 20px 0 0";
+    statusLabel.style.display = short ? "none" : "block";
+  };
+  window.addEventListener?.("resize", applyLayout);
+  applyLayout();
 
   document.addEventListener("keydown", (e) => {
     if (!panelOpen()) return;
@@ -799,10 +1053,37 @@ function buildUi() {
       return;
     if (e.key === "ArrowLeft") step(-1);
     else if (e.key === "ArrowRight") step(1);
-    else if (e.key === "Escape") panel.style.display = "none";
+    else if (e.key === "Escape") setPanelOpen(false);
   });
 
   render();
+}
+
+// Two-tap arm for the destructive, privacy-critical clear.
+function onClearTap() {
+  const count = itemsById.size;
+  if (!count) return;
+  if (!clearArmed) {
+    clearArmed = true;
+    clearBtn.innerHTML =
+      `<span style="font-size:12px;font-weight:700;color:${T.danger};white-space:nowrap">Clear ${count}?</span>`;
+    clearBtn.style.background = "rgba(255,92,92,.14)";
+    clearArmTimer = setTimeout(disarmClear, 3000);
+    return;
+  }
+  disarmClear();
+  clearAll();
+}
+
+function disarmClear() {
+  clearArmed = false;
+  if (clearArmTimer) clearTimeout(clearArmTimer);
+  clearArmTimer = null;
+  if (clearBtn) {
+    clearBtn.innerHTML =
+      icon("trash", 17) + '<span style="font-size:12px;font-weight:600">Clear</span>';
+    clearBtn.style.background = "transparent";
+  }
 }
 
 async function onImageEvent(meta) {
@@ -830,11 +1111,15 @@ async function onImageEvent(meta) {
   const result = await addFromMeta(meta);
   if (result.added) {
     render();
-    const token = ++flashToken;
-    button.style.background = "#2b6cb0";
-    setTimeout(() => {
-      if (token === flashToken) button.style.background = "#1a202c";
-    }, 1200);
+    if (!panelOpen()) {
+      const token = ++flashToken;
+      button.style.boxShadow = `0 0 0 3px ${T.accent},0 8px 28px rgba(0,0,0,.55)`;
+      setTimeout(() => {
+        if (token === flashToken) {
+          button.style.boxShadow = "0 8px 28px rgba(0,0,0,.55)";
+        }
+      }, 900);
+    }
   }
   if (versionGap) requestSync(); // missed mutations: reconcile
 }

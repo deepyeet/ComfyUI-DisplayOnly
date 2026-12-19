@@ -105,18 +105,31 @@ globalThis.__delays = {};
 
 await import(join(tmp, "custom", "web", "gallery.js"));
 await globalThis.__ext.setup();
-const flush = () => new Promise((r) => realSetTimeout(r, 40));
+const flush = async (n = 1) => { for (let i = 0; i < n; i++) await new Promise((r) => realSetTimeout(r, 40)); };
 await flush();
 
 const [button, panel] = document.body.children;
-const header = panel.children[0];
-const latestName = panel.children[2];
-const status = panel.children[3];
+function findAll(el, pred, out = []) {
+  if (pred(el)) out.push(el);
+  for (const c of el.children || []) findAll(c, pred, out);
+  return out;
+}
+const byLabel = (label) =>
+  findAll(panel, (e) => e.attrs?.["aria-label"] === label)[0];
+const stage = panel.children[2];
+const latestName = stage.children[3];
+const statePill = stage.children[2];
+const status = panel.children[5];
+const toast = panel.children[6];
 const thumbs = panel.children[4];
-const [, prevBtn, nextBtn, copyBtn, refreshBtn, , clearBtn] = header.children;
-const shown = () => latestName.textContent;
+const prevBtn = byLabel("Show previous image");
+const nextBtn = byLabel("Show next image");
+const copyBtn = byLabel("Copy");
+const refreshBtn = byLabel("Refresh");
+const clearBtn = byLabel("Clear all (empties server RAM)");
+const shown = () => latestName.textContent + " · " + (statePill.innerHTML.match(/(\d+ \/ \d+)/)?.[1] || "");
 const thumbImg = (i) => thumbs.children[i].children[0];
-const thumbRm = (i) => thumbs.children[i].children[1].children[1];
+const thumbRm = (i) => ({ onclick: async () => { thumbImg(i).click(); await byLabel("Discard").onclick(); } });
 
 let fails = 0;
 const check = (label, cond) => {
@@ -124,8 +137,8 @@ const check = (label, cond) => {
   if (!cond) fails++;
 };
 
-check("initial follows latest b, position shown", shown() === "b.png · 2/2");
-check("status reports RAM usage", status.textContent.includes("2 images"));
+check("initial follows latest b, position shown", shown() === "b.png · 2 / 2");
+check("footer reports RAM usage", status.textContent.includes("2 images") && status.textContent.includes("nothing written to disk"));
 check("closed-panel poll scheduled at 30s", timerDelays.includes(30000));
 
 button.click(); // open panel
@@ -134,7 +147,7 @@ check("open-panel poll scheduled at 5s", timerDelays.includes(5000));
 
 thumbImg(0).click();
 await flush();
-check("click older a pins a", shown().startsWith("a.png · 1/2") && shown().includes("pinned"));
+check("click older a pins a", shown() === "a.png · 1 / 2");
 
 const firstThumbNode = thumbs.children[0];
 refreshBtn.click();
@@ -146,33 +159,35 @@ globalThis.__server = ["a", "b", "c", "d"];
 globalThis.__delays = { c: 25, d: 0 }; // d finishes first; order must stay server order
 refreshBtn.click();
 await flush();
-check("new arrivals do not yank pinned a", shown().startsWith("a.png · 1/4"));
+check("new arrivals do not yank pinned a", shown() === "a.png · 1 / 4");
 check("parallel fetch preserves server order", thumbs.children.length === 4);
 
 nextBtn.click(); await flush();
-check("Next steps to b (still pinned)", shown().startsWith("b.png · 2/4"));
+check("Next steps to b (still pinned)", shown() === "b.png · 2 / 4");
 docListeners.keydown({ key: "ArrowRight", target: { tagName: "DIV" } });
 await flush();
-check("ArrowRight steps to c", shown().startsWith("c.png · 3/4"));
+check("ArrowRight steps to c", shown() === "c.png · 3 / 4");
 nextBtn.click(); await flush();
-check("Next onto newest resumes following", shown() === "d.png · 4/4");
+check("Next onto newest resumes following", shown() === "d.png · 4 / 4");
 prevBtn.click(); await flush();
-check("Prev pins c again", shown().startsWith("c.png · 3/4"));
+check("Prev pins c again", shown() === "c.png · 3 / 4");
 
 copyBtn.click(); await flush();
 check("Copy writes clipboard", globalThis.__copied === true);
 
 await thumbRm(2).onclick(); await flush();
-check("removing pinned c falls back to latest d", shown() === "d.png · 3/3");
+check("removing pinned c falls back to latest d", shown() === "d.png · 3 / 3");
 const removeCall = globalThis.__calls.find((c) => c.path.startsWith("/display_only/remove/"));
 check("remove POST carries CSRF header", removeCall?.headers["X-Display-Only"] === "1");
 
+clearBtn.click(); await flush(1);
+check("clear first tap only arms", thumbs.children.length === 3);
 await clearBtn.onclick(); await flush();
-check("clear all empties view", shown().startsWith("No images"));
+check("clear second tap empties view", thumbs.children.length === 0);
 const clearCall = globalThis.__calls.find((c) => c.path === "/display_only/clear");
 check("clear POST carries CSRF header", clearCall?.headers["X-Display-Only"] === "1");
-check("clear confirms removal in status", status.textContent.includes("Cleared") && status.textContent.includes("server RAM emptied"));
-check("panel is flex column, no vertical scroll", panel.style.cssText.includes("flex-direction:column") && panel.style.cssText.includes("overflow:hidden"));
+check("clear confirms removal in toast", toast.children[1].textContent.includes("Buffer cleared") && toast.style.display === "flex");
+check("panel is bottom sheet, no vertical scroll", panel.style.cssText.includes("flex-direction:column") && panel.style.cssText.includes("overflow:hidden") && panel.style.cssText.includes("border-radius:20px"));
 check("thumbs are horizontal strip", thumbs.style.cssText.includes("overflow-x:auto") && thumbs.style.cssText.includes("flex-wrap:nowrap"));
 
 console.log(fails ? fails + " FAILURES" : "ALL PASS");
