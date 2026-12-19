@@ -32,6 +32,11 @@ This pack takes the other trade:
   buffer. Thumbnails are downscaled in the browser; downloads are
   the original encoded bytes, named
   `<prefix>_<YYYYMMDD-HHMMSS>_<counter>.<ext>`.
+- Clear/discard confirm in the status line once the server has
+  actually emptied its RAM; failures roll back and resync instead of
+  silently resurrecting. The client state model (tombstones,
+  epoch/version/boot protocol, single-flight fetches) is specified
+  in DESIGN.md and pinned by deterministic race tests.
 - Clicking an older thumbnail pins it in the large view — polls and
   new generations will not yank you back to the newest image.
   Clicking the newest thumbnail resumes following new generations.
@@ -103,8 +108,8 @@ footer shows current buffer count and RAM usage.
   POSTs additionally require an `X-Display-Only: 1` header that a
   cross-site form/fetch cannot set without a CORS preflight this
   server never approves. So a random website open in your browser
-  cannot read or wipe the buffer (CSRF / DNS-rebinding style
-  attacks), even though ComfyUI itself is unauthenticated.
+  cannot read or wipe the buffer, even though ComfyUI itself is
+  unauthenticated.
   Responses carry `no-store`, `nosniff`, and `no-referrer`.
 - Image ids are unguessable UUIDs; filenames are sanitized and
   length-capped. The node logs only its buffer config and encode
@@ -123,6 +128,7 @@ footer shows current buffer count and RAM usage.
 ```sh
 python3 tests/test_node.py    # caps, TTL, formats, endpoint security (stubbed ComfyUI)
 node tests/test_gallery.mjs   # pin/follow, prev/next, no-churn render, CSRF headers (stubbed DOM)
+node tests/test_races.mjs     # deterministic clear/remove/event/sync interleavings (fake server)
 ```
 
 ## License

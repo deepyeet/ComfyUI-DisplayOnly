@@ -240,5 +240,47 @@ check("remove drops one, byte total updated", len(pack._buffer) == 1 and pack._t
 asyncio.run(routes[("POST", "/display_only/clear")](Req(headers=POST_OK)))
 check("clear empties + zeroes bytes", len(pack._buffer) == 0 and pack._total_bytes == 0)
 
+# Protocol: seq/epoch/version/boot_id (DESIGN.md).
+reset()
+node.send_images([solid(), solid(), solid()])
+seqs = [e["seq"] for e in pack._buffer]
+check("seq monotonic in commit order", seqs == sorted(seqs) and len(set(seqs)) == 3)
+check("events broadcast to all tabs (sid None)", all(sid is None for _, _, sid in sent))
+check("events carry seq/epoch/boot/version",
+      all({"seq", "epoch", "boot_id", "version"} <= set(d) for _, d, _ in sent))
+listing = json.loads(asyncio.run(routes[("GET", "/display_only/list")](Req())).body)
+check("list carries boot/epoch/version",
+      listing["boot_id"] == pack.BOOT_ID and listing["epoch"] == pack._epoch
+      and listing["version"] == pack._version)
+epoch_before, version_before = pack._epoch, pack._version
+resp = json.loads(asyncio.run(routes[("POST", "/display_only/clear")](Req(headers=POST_OK))).body)
+check("clear bumps epoch+version and reports them",
+      resp["epoch"] == epoch_before + 1 and resp["version"] == version_before + 1
+      and resp["boot_id"] == pack.BOOT_ID)
+node.send_images([solid()])
+check("post-clear entry stored at new epoch", pack._buffer[0]["epoch"] == epoch_before + 1)
+version_before = pack._version
+resp = json.loads(asyncio.run(routes[("POST", "/display_only/remove/{image_id}")](
+    Req(headers=POST_OK, image_id=pack._buffer[0]["id"]))).body)
+check("remove bumps version, not epoch",
+      resp["version"] == version_before + 1 and resp["epoch"] == epoch_before + 1)
+
+# Batch larger than count cap: only survivors are notified.
+reset()
+pack.MAX_IMAGES = 2
+node.send_images([solid(), solid(), solid(), solid()])
+check("oversized batch notifies survivors only",
+      len(pack._buffer) == 2 and len(sent) == 2
+      and [d["id"] for _, d, _ in sent] == [e["id"] for e in pack._buffer])
+pack.MAX_IMAGES = 20
+
+# Single-image encode failure skips instead of erroring the prompt.
+reset()
+class BadTensor:
+    def cpu(self): return self
+    def numpy(self): raise RuntimeError("boom")
+check("single encode failure skipped", node.send_images([BadTensor()]) == {} and len(pack._buffer) == 0)
+
+
 print("ALL PASS" if not fails else f"{len(fails)} FAILURES")
 sys.exit(1 if fails else 0)

@@ -23,7 +23,7 @@ behind access control you trust. What the endpoints do enforce is
 same-origin: cross-site browser requests (Origin / Sec-Fetch-Site
 mismatch) are rejected, and state-changing POSTs additionally require
 a custom header, so a random website in your browser cannot read or
-wipe the buffer (CSRF / DNS-rebinding style attacks). Responses are
+wipe the buffer (CSRF-style attacks from other origins). Responses are
 no-store + nosniff + no-referrer.
 
 Note this node alone does not make a whole ComfyUI install
@@ -65,9 +65,16 @@ MAX_BYTES = _env_int(
 TTL_SECONDS = _env_int("COMFY_DISPLAY_ONLY_TTL_SECONDS", 0, 0, 30 * 24 * 3600)
 
 _lock = threading.Lock()
-_buffer = deque()  # dicts: id, filename, data, content_type, width, height, time
+_buffer = deque()  # dicts: id, seq, epoch, filename, data, content_type, width, height, time
 _total_bytes = 0
 _counter = 0
+# Protocol state (see DESIGN.md): boot_id distinguishes server restarts
+# (counters reset), epoch increments on clear, version increments on
+# every buffer mutation, seq orders entries by commit.
+BOOT_ID = uuid.uuid4().hex
+_epoch = 0
+_version = 0
+_seq = 0
 _executor = None
 _executor_lock = threading.Lock()
 
@@ -84,43 +91,70 @@ def _safe_prefix(prefix):
 
 
 def _expire_locked(now=None):
-    """Drop entries older than the TTL. Caller holds _lock."""
+    """Drop entries older than the TTL. Caller holds _lock.
+
+    Returns True if anything expired (a buffer mutation)."""
     global _total_bytes
     if not TTL_SECONDS:
-        return
+        return False
     cutoff = (now or time.time()) - TTL_SECONDS
+    dropped = False
     while _buffer and _buffer[0]["time"] < cutoff:
         _total_bytes -= len(_buffer.popleft()["data"])
+        dropped = True
+    return dropped
 
 
-def _store(data, prefix, ext, content_type, width, height):
-    global _counter, _total_bytes
+def _store_many(encoded, prefix, ext, content_type):
+    """Atomically store a batch; return surviving entries in order.
+
+    One lock acquisition for the whole batch, so a list fetch sees all
+    of it or none of it. Entries evicted by the caps before anyone was
+    notified are not returned (never announced, never fetched).
+    """
+    global _counter, _total_bytes, _seq, _version
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     with _lock:
-        _expire_locked()
-        _counter += 1
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        entry = {
-            "id": uuid.uuid4().hex,
-            "filename": f"{_safe_prefix(prefix)}_{stamp}_{_counter:05d}.{ext}",
-            "data": data,
-            "content_type": content_type,
-            "width": width,
-            "height": height,
-            "time": time.time(),
-        }
-        _buffer.append(entry)
-        _total_bytes += len(data)
+        if _expire_locked():
+            _version += 1
+        entries = []
+        for data, width, height in encoded:
+            _counter += 1
+            _seq += 1
+            entry = {
+                "id": uuid.uuid4().hex,
+                "seq": _seq,
+                "epoch": _epoch,
+                "filename": f"{_safe_prefix(prefix)}_{stamp}_{_counter:05d}.{ext}",
+                "data": data,
+                "content_type": content_type,
+                "width": width,
+                "height": height,
+                "time": time.time(),
+            }
+            _buffer.append(entry)
+            _total_bytes += len(data)
+            entries.append(entry)
         # Evict oldest until both caps hold; always keep the newest.
         while len(_buffer) > 1 and (
             len(_buffer) > MAX_IMAGES or _total_bytes > MAX_BYTES
         ):
             _total_bytes -= len(_buffer.popleft()["data"])
-    return entry
+        if entries:
+            _version += 1
+            for entry in entries:
+                entry["version"] = _version
+        surviving = {e["id"] for e in _buffer}
+        return [e for e in entries if e["id"] in surviving]
 
 
 def _public(entry):
     return {
         "id": entry["id"],
+        "seq": entry["seq"],
+        "epoch": entry["epoch"],
+        "boot_id": BOOT_ID,
+        "version": entry.get("version", _version),
         "filename": entry["filename"],
         "content_type": entry["content_type"],
         "width": entry["width"],
@@ -131,10 +165,12 @@ def _public(entry):
 
 
 def _sweeper():
+    global _version
     while True:
         time.sleep(min(30, max(1, TTL_SECONDS)))
         with _lock:
-            _expire_locked()
+            if _expire_locked():
+                _version += 1
 
 
 if TTL_SECONDS:
@@ -177,9 +213,14 @@ def _forbidden():
 async def display_only_list(request):
     if _cross_site(request):
         return _forbidden()
+    global _version
     with _lock:
-        _expire_locked()
+        if _expire_locked():
+            _version += 1
         payload = {
+            "boot_id": BOOT_ID,
+            "epoch": _epoch,
+            "version": _version,
             "items": [_public(e) for e in _buffer],
             "bytes_total": _total_bytes,
             "max_images": MAX_IMAGES,
@@ -193,9 +234,11 @@ async def display_only_list(request):
 async def display_only_image(request):
     if _cross_site(request):
         return _forbidden()
+    global _version
     image_id = request.match_info["image_id"]
     with _lock:
-        _expire_locked()
+        if _expire_locked():
+            _version += 1
         entry = next((e for e in _buffer if e["id"] == image_id), None)
     if entry is None:
         return web.Response(
@@ -222,30 +265,51 @@ def _post_rejected(request):
 async def display_only_clear(request):
     if _post_rejected(request):
         return _forbidden()
-    global _total_bytes
+    global _total_bytes, _epoch, _version
     with _lock:
         _buffer.clear()
         _total_bytes = 0
-    return web.json_response({"ok": True}, headers=_NO_STORE)
+        _epoch += 1
+        _version += 1
+        payload = {"ok": True, "boot_id": BOOT_ID, "epoch": _epoch,
+                   "version": _version}
+    return web.json_response(payload, headers=_NO_STORE)
 
 
 @routes.post("/display_only/remove/{image_id}")
 async def display_only_remove(request):
     if _post_rejected(request):
         return _forbidden()
-    global _total_bytes
+    global _total_bytes, _version
     image_id = request.match_info["image_id"]
     with _lock:
+        if _expire_locked():
+            _version += 1
         kept = [e for e in _buffer if e["id"] != image_id]
         removed = len(kept) != len(_buffer)
         if removed:
             _buffer.clear()
             _buffer.extend(kept)
             _total_bytes = sum(len(e["data"]) for e in kept)
-    return web.json_response({"ok": removed}, headers=_NO_STORE)
+            _version += 1
+        payload = {"ok": removed, "boot_id": BOOT_ID, "epoch": _epoch,
+                   "version": _version}
+    return web.json_response(payload, headers=_NO_STORE)
 
 
 # --- encoding ---------------------------------------------------------------
+
+
+def _encode_tensor(image, fmt, quality):
+    """Convert+encode one tensor; None (logged) on any failure.
+
+    One bad frame must not lose the rest of the batch or error the
+    prompt; the gallery simply never sees that frame."""
+    try:
+        return _encode(image.cpu().numpy(), fmt, quality)
+    except Exception as exc:
+        print(f"[display-only] encode failed: {type(exc).__name__}")
+        return None
 
 
 def _encode(arr, fmt, quality):
@@ -343,35 +407,37 @@ class DisplayOnlyImage:
         self, images, filename_prefix="display", format="png", quality=92,
         unique_id=None,
     ):
-        fmt = format if format in _FORMATS else "png"
+        fmt = format if isinstance(format, str) and format in _FORMATS else "png"
         ext, content_type = _FORMATS[fmt]
-        arrays = [image.cpu().numpy() for image in images]
-        if len(arrays) > 1:
-            # Encode the batch in parallel (PIL/zlib release the GIL),
-            # store and notify strictly in batch order.
+        try:
+            quality = max(1, min(100, int(quality)))
+        except (TypeError, ValueError):
+            quality = 92
+        images = list(images)
+        if len(images) > 1:
+            # Convert+encode the batch in parallel (PIL/zlib release
+            # the GIL); store and notify strictly in batch order.
             futures = [
-                _get_executor().submit(_encode, arr, fmt, quality)
-                for arr in arrays
+                _get_executor().submit(_encode_tensor, image, fmt, quality)
+                for image in images
             ]
-            encoded = []
-            for future in futures:
-                try:
-                    encoded.append(future.result())
-                except Exception as exc:  # one bad frame must not lose the rest
-                    print(f"[display-only] encode failed: {type(exc).__name__}")
-                    encoded.append(None)
+            encoded = [future.result() for future in futures]
+        elif images:
+            encoded = [_encode_tensor(images[0], fmt, quality)]
         else:
-            encoded = [_encode(arrays[0], fmt, quality)] if arrays else []
+            encoded = []
+        ready = [item for item in encoded if item is not None]
+        if not ready:
+            return {}
+        entries = _store_many(ready, filename_prefix, ext, content_type)
         server = PromptServer.instance
-        for item in encoded:
-            if item is None:
-                continue
-            data, width, height = item
-            entry = _store(data, filename_prefix, ext, content_type, width, height)
-            # Small JSON notification only; the image itself moves over
-            # HTTP so a lost websocket frame costs nothing -- the gallery
-            # re-syncs from /display_only/list on reconnect and on open.
-            server.send_sync("display_only_image", _public(entry), sid=server.client_id)
+        for entry in entries:
+            # Small JSON notification only, broadcast to every tab
+            # (metadata only; same trust boundary as the list endpoint)
+            # so cross-tab convergence is event-driven. The image
+            # itself moves over HTTP, so a lost websocket frame costs
+            # nothing -- galleries re-sync from /display_only/list.
+            server.send_sync("display_only_image", _public(entry), sid=None)
         return {}
 
     @classmethod

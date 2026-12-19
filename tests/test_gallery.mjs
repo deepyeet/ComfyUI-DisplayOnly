@@ -69,6 +69,7 @@ class El {
   replaceChildren(...els) { this.children = els; }
   querySelector() { if (!this._span) this._span = new El("span"); return this._span; }
   setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener(name, fn) { (this.listeners ||= {})[name] = fn; }
   remove() {}
   click() { if (this.onclick) this.onclick(); }
 }
@@ -170,6 +171,9 @@ await clearBtn.onclick(); await flush();
 check("clear all empties view", shown().startsWith("No images"));
 const clearCall = globalThis.__calls.find((c) => c.path === "/display_only/clear");
 check("clear POST carries CSRF header", clearCall?.headers["X-Display-Only"] === "1");
+check("clear confirms removal in status", status.textContent.includes("Cleared") && status.textContent.includes("server RAM emptied"));
+check("panel is flex column, no vertical scroll", panel.style.cssText.includes("flex-direction:column") && panel.style.cssText.includes("overflow:hidden"));
+check("thumbs are horizontal strip", thumbs.style.cssText.includes("overflow-x:auto") && thumbs.style.cssText.includes("flex-wrap:nowrap"));
 
 console.log(fails ? fails + " FAILURES" : "ALL PASS");
 process.exit(fails ? 1 : 0);
