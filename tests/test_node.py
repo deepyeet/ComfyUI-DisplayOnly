@@ -123,6 +123,7 @@ check(
     == {
         ("GET", "/display_only/list"),
         ("GET", "/display_only/image/{image_id}"),
+        ("GET", "/display_only/preview/{image_id}"),
         ("POST", "/display_only/clear"),
         ("POST", "/display_only/remove/{image_id}"),
     },
@@ -133,6 +134,8 @@ reset()
 node.send_images([solid(), solid(channels=4), solid(channels=1)], filename_prefix="a/b:c")
 check("batch stored in order", len(pack._buffer) == 3 and len(sent) == 3)
 check("websocket hints carry no image bytes", all("data" not in d for _, d, _ in sent))
+check("jpeg preview stored alongside original",
+      all(e["preview"][:2] == b"\xff\xd8" for e in pack._buffer))
 first = pack._buffer[0]
 check(
     "filename sanitized, timestamped, counted",
@@ -238,7 +241,7 @@ saved_cap = pack.MAX_BYTES
 pack.MAX_BYTES = 10
 node.send_images([solid(64, 64)], filename_prefix="big")
 node.send_images([solid(64, 64)], filename_prefix="big")
-check("byte cap keeps only newest", len(pack._buffer) == 1 and pack._total_bytes == len(pack._buffer[0]["data"]))
+check("byte cap keeps only newest", len(pack._buffer) == 1 and pack._total_bytes == pack._entry_bytes(pack._buffer[0]))
 pack.MAX_BYTES = saved_cap
 
 # TTL expiry (lazy path).
@@ -255,7 +258,7 @@ reset()
 node.send_images([solid(), solid()])
 victim = pack._buffer[0]["id"]
 asyncio.run(routes[("POST", "/display_only/remove/{image_id}")](Req(headers=POST_OK, image_id=victim)))
-check("remove drops one, byte total updated", len(pack._buffer) == 1 and pack._total_bytes == len(pack._buffer[0]["data"]))
+check("remove drops one, byte total updated", len(pack._buffer) == 1 and pack._total_bytes == pack._entry_bytes(pack._buffer[0]))
 asyncio.run(routes[("POST", "/display_only/clear")](Req(headers=POST_OK)))
 check("clear empties + zeroes bytes", len(pack._buffer) == 0 and pack._total_bytes == 0)
 

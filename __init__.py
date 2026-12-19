@@ -90,6 +90,10 @@ def _safe_prefix(prefix):
     return (prefix or "display")[:64]
 
 
+def _entry_bytes(entry):
+    return len(entry["data"]) + len(entry.get("preview") or b"")
+
+
 def _expire_locked(now=None):
     """Drop entries older than the TTL. Caller holds _lock.
 
@@ -100,7 +104,7 @@ def _expire_locked(now=None):
     cutoff = (now or time.time()) - TTL_SECONDS
     dropped = False
     while _buffer and _buffer[0]["time"] < cutoff:
-        _total_bytes -= len(_buffer.popleft()["data"])
+        _total_bytes -= _entry_bytes(_buffer.popleft())
         dropped = True
     return dropped
 
@@ -118,7 +122,7 @@ def _store_many(encoded, prefix, ext, content_type):
         if _expire_locked():
             _version += 1
         entries = []
-        for data, width, height in encoded:
+        for data, preview, width, height in encoded:
             _counter += 1
             _seq += 1
             entry = {
@@ -127,19 +131,20 @@ def _store_many(encoded, prefix, ext, content_type):
                 "epoch": _epoch,
                 "filename": f"{_safe_prefix(prefix)}_{stamp}_{_counter:05d}.{ext}",
                 "data": data,
+                "preview": preview,
                 "content_type": content_type,
                 "width": width,
                 "height": height,
                 "time": time.time(),
             }
             _buffer.append(entry)
-            _total_bytes += len(data)
+            _total_bytes += len(data) + len(preview or b"")
             entries.append(entry)
         # Evict oldest until both caps hold; always keep the newest.
         while len(_buffer) > 1 and (
             len(_buffer) > MAX_IMAGES or _total_bytes > MAX_BYTES
         ):
-            _total_bytes -= len(_buffer.popleft()["data"])
+            _total_bytes -= _entry_bytes(_buffer.popleft())
         if entries:
             _version += 1
             for entry in entries:
@@ -160,6 +165,7 @@ def _public(entry):
         "width": entry["width"],
         "height": entry["height"],
         "bytes": len(entry["data"]),
+        "preview_bytes": len(entry.get("preview") or b""),
         "time": entry["time"],
     }
 
@@ -263,6 +269,28 @@ async def display_only_image(request):
     )
 
 
+@routes.get("/display_only/preview/{image_id}")
+async def display_only_preview(request):
+    """JPEG preview for display; the original stays for download/copy.
+
+    A 1024px PNG is ~2 MB; over a tailnet relay to a phone that is
+    seconds. The q92 JPEG preview is ~8x smaller and encodes in
+    ~10 ms alongside the lossless original."""
+    if _cross_site(request):
+        return _forbidden()
+    global _version
+    image_id = request.match_info["image_id"]
+    with _lock:
+        if _expire_locked():
+            _version += 1
+        entry = next((e for e in _buffer if e["id"] == image_id), None)
+    if entry is None or not entry.get("preview"):
+        return web.Response(status=404, text="no preview", headers=_NO_STORE)
+    return web.Response(
+        body=entry["preview"], content_type="image/jpeg", headers=_NO_STORE
+    )
+
+
 def _post_rejected(request):
     # Custom header: a cross-site form/fetch cannot set it without a
     # CORS preflight, which this server never approves.
@@ -298,7 +326,7 @@ async def display_only_remove(request):
         if removed:
             _buffer.clear()
             _buffer.extend(kept)
-            _total_bytes = sum(len(e["data"]) for e in kept)
+            _total_bytes = sum(_entry_bytes(e) for e in kept)
             _version += 1
         payload = {"ok": removed, "boot_id": BOOT_ID, "epoch": _epoch,
                    "version": _version}
@@ -321,7 +349,7 @@ def _encode_tensor(image, fmt, quality):
 
 
 def _encode(arr, fmt, quality):
-    """Float HWC array in [0, 1] -> (encoded bytes, width, height)."""
+    """Float HWC array -> (original bytes, jpeg preview, width, height)."""
     if arr.ndim == 2:
         arr = arr[:, :, None]
     channels = arr.shape[2]
@@ -355,7 +383,21 @@ def _encode(arr, fmt, quality):
         # Level 1 measured as fast as it gets before stored blocks:
         # filtering dominates PNG encode time, not deflate level.
         img.save(buf, format="PNG", compress_level=1)
-    return buf.getvalue(), img.width, img.height
+    data = buf.getvalue()
+    if fmt == "jpeg":
+        preview = data
+    else:
+        pimg = img
+        if mode == "RGBA":
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            bg.paste(img, mask=img.split()[3])
+            pimg = bg
+        elif mode == "L":
+            pimg = img.convert("RGB")
+        pbuf = io.BytesIO()
+        pimg.save(pbuf, format="JPEG", quality=92)
+        preview = pbuf.getvalue()
+    return data, preview, img.width, img.height
 
 
 def _get_executor():

@@ -31,11 +31,11 @@ export const api = {
     globalThis.__calls.push({ path, method: opts.method || "GET", headers: opts.headers || {} });
     if (path === "/display_only/list")
       return { ok: true, json: async () => ({
-        items: server.map(id => ({ id, filename: id + ".png", content_type: "image/png" })),
+        items: server.map(id => ({ id, filename: id + ".png", content_type: "image/png", preview_bytes: 10 })),
         bytes_total: server.length * 1000, max_images: 20,
         max_bytes: 268435456, ttl_seconds: 0,
       }) };
-    if (path.startsWith("/display_only/image/")){
+    if (path.startsWith("/display_only/image/") || path.startsWith("/display_only/preview/")){
       const id = path.split("/").pop();
       const delay = (globalThis.__delays || {})[id] || 0;
       if (delay) await new Promise(r => setTimeout(r, delay));

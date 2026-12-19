@@ -190,11 +190,19 @@ function fetchItem(meta) {
   const entry = { controller, promise: null };
   entry.promise = (async () => {
     try {
-      const res = await fetchWithTimeout(
-        `/display_only/image/${meta.id}`,
+      let res = await fetchWithTimeout(
+        `/display_only/preview/${meta.id}`,
         { cache: "no-store", signal: controller.signal },
         FETCH_DEADLINE_MS
       );
+      if (res.status === 404 && meta.preview_bytes === undefined) {
+        // Old server without previews: fetch the original.
+        res = await fetchWithTimeout(
+          `/display_only/image/${meta.id}`,
+          { cache: "no-store", signal: controller.signal },
+          FETCH_DEADLINE_MS
+        );
+      }
       if (res.status === 404) return { gone: true };
       if (!res.ok) return { error: true };
       const abortPromise = new Promise((_, reject) => {
@@ -216,12 +224,7 @@ function fetchItem(meta) {
         insertIdx,
         revoked: false,
       };
-      try {
-        item.thumbUrl = await Promise.race([makeThumb(blob), abortPromise]);
-      } catch (e) {
-        revoke(item);
-        return { aborted: true };
-      }
+      item.blob = blob;
       return { item };
     } catch (e) {
       return controller.signal.aborted ? { aborted: true } : { error: true };
@@ -257,7 +260,23 @@ function commitItem(item) {
 async function addFromMeta(meta) {
   const result = await fetchItem(meta);
   if (!result.item) return result;
-  return { ...result, added: commitItem(result.item) };
+  const added = commitItem(result.item);
+  if (added && result.item.blob) {
+    // Thumbnail after commit: the large view must not wait on a
+    // phone-side decode+resize+re-encode.
+    const blob = result.item.blob;
+    result.item.blob = null;
+    makeThumb(blob).then((thumbUrl) => {
+      if (!thumbUrl) return;
+      if (itemsById.get(result.item.id) === result.item && !result.item.revoked) {
+        result.item.thumbUrl = thumbUrl;
+        render();
+      } else {
+        URL.revokeObjectURL(thumbUrl);
+      }
+    });
+  }
+  return { ...result, added };
 }
 
 // --- sync -------------------------------------------------------------------
@@ -606,7 +625,7 @@ function render() {
   renderStatus();
 
   const signature =
-    items.map((i) => i.id).join(",") +
+    items.map((i) => i.id + (i.thumbUrl ? "t" : "")).join(",") +
     "|" + (shown ? shown.id : "") +
     "|" + (selectedId || "");
   if (signature === lastSignature) return; // no change: no DOM churn
@@ -734,7 +753,7 @@ function downloadShown() {
     return;
   }
   const a = document.createElement("a");
-  a.href = shown.url;
+  a.href = `/display_only/image/${shown.id}`;
   a.download = shown.filename;
   document.body.appendChild(a);
   a.click();
@@ -748,7 +767,7 @@ async function copyShown() {
     return;
   }
   try {
-    let blob = await (await fetch(shown.url)).blob();
+    let blob = await (await fetch(`/display_only/image/${shown.id}`)).blob();
     if (blob.type !== "image/png") {
       const bmp = await createImageBitmap(blob);
       const canvas = document.createElement("canvas");
@@ -1047,7 +1066,7 @@ function buildUi() {
 
   const expandBtn = iconBtn("expand", "Open full-size in a new tab", () => {
     const shown = shownItem();
-    if (shown && itemsById.has(shown.id)) window.open(shown.url, "_blank");
+    if (shown && itemsById.has(shown.id)) window.open(`/display_only/image/${shown.id}`, "_blank");
   }, 40);
   expandBtn.style.cssText +=
     `;position:absolute;right:10px;bottom:10px;border-radius:50%;` +
