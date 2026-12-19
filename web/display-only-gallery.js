@@ -557,7 +557,6 @@ const ICONS = {
   pin: '<path d="M9 4h6l-1.2 6.5L17 14H7l3.2-3.5z"/><path d="M12 14v6.5"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   alert: '<path d="M12 4L2.8 19.5h18.4z"/><path d="M12 10v4.2"/><circle cx="12" cy="17.2" r=".4" fill="currentColor"/>',
-  shield: '<path d="M12 3l7 2.6v5.6c0 4.6-3 7.7-7 9.3-4-1.6-7-4.7-7-9.3V5.6z"/>',
   expand: '<path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"/>',
 };
 
@@ -599,13 +598,8 @@ function render() {
     "aria-label",
     `Open Buffer, ${items.length} image${items.length === 1 ? "" : "s"}`
   );
-  const fabSrc = latest ? latest.thumbUrl || latest.url : "";
-  if (fabImg.dataset.src !== fabSrc) {
-    fabImg.dataset.src = fabSrc;
-    fabImg.src = fabSrc;
-    fabImg.style.display = fabSrc ? "block" : "none";
-    fabIcon.style.display = fabSrc ? "none" : "flex";
-  }
+  // Launcher never shows an image preview: it sits on the canvas,
+  // where workflow screenshots would capture it.
   metaLabel.textContent = items.length
     ? `${items.length} · ${fmtBytes(items.reduce((s, i) => s + (i.bytes || 0), 0))} RAM`
     : "RAM only";
@@ -818,7 +812,7 @@ async function poll(gen) {
 
 // --- UI -----------------------------------------------------------------------
 
-let fabImg, fabIcon, metaLabel, stage, statePill;
+let fabIcon, metaLabel, stage, statePill;
 let prevBtn, nextBtn, emptyState, dock, pinDockBtn, pinDockLabel, toast;
 let clearBtn, clearArmed = false, clearArmTimer = null, lastScrolledId = null;
 let toastIcon, toastText;
@@ -870,12 +864,8 @@ function buildUi() {
     `position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:10000;` +
     `width:52px;height:52px;border-radius:14px;border:1px solid ${T.hairline};background:${T.surface};` +
     `box-shadow:0 8px 28px rgba(0,0,0,.55);cursor:pointer;padding:0;overflow:visible`;
-  fabImg = document.createElement("img");
-  fabImg.alt = "";
-  fabImg.style.cssText =
-    "display:none;width:100%;height:100%;object-fit:cover;border-radius:13px";
   fabIcon = document.createElement("span");
-  fabIcon.innerHTML = icon("shield", 22);
+  fabIcon.innerHTML = icon("stack", 22);
   fabIcon.style.cssText =
     `display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:${T.text2}`;
   countLabel = document.createElement("span");
@@ -883,7 +873,7 @@ function buildUi() {
     `position:absolute;top:-7px;right:-7px;min-width:20px;height:20px;padding:0 5px;border-radius:999px;` +
     `background:${T.accent};color:#1a1200;font-size:11px;font-weight:700;display:none;align-items:center;justify-content:center;` +
     `font-variant-numeric:tabular-nums;box-shadow:0 2px 8px rgba(0,0,0,.5)`;
-  button.append(fabImg, fabIcon, countLabel);
+  button.append(fabIcon, countLabel);
   button.title = "Buffer — display-only images (RAM only)";
   button.onclick = () => setPanelOpen(true);
 
@@ -1051,7 +1041,7 @@ function buildUi() {
   emptyState.style.cssText =
     "position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:24px;text-align:center";
   emptyState.innerHTML =
-    `<span style="color:${T.text3}">${icon("shield", 30)}</span>` +
+    `<span style="color:${T.text3}">${icon("stack", 30)}</span>` +
     `<div style="font-size:14px;font-weight:600;color:${T.text2}">Buffer is empty</div>` +
     `<div style="font-size:12px;color:${T.text3};max-width:270px;line-height:1.5">Queue a workflow ending in Display Only Image. Images land here, in RAM only — nothing written to disk.</div>`;
 

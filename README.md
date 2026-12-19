@@ -25,7 +25,7 @@ This pack takes the other trade:
   exponential backoff while the server is unreachable). A missed
   event costs at most one poll interval instead of the image.
 - The **Buffer** review surface: a bottom-sheet panel (launcher is
-  a latest-thumbnail tile with a count badge) showing one image
+  an icon tile with a count badge (never an image preview — it sits on the canvas where workflow screenshots would capture it)) showing one image
   large, a filmstrip of the buffer, and a thumb-zone action dock
   (discard / copy / pin / download). A LIVE/PINNED pill shows
   follow state and position (`3 / 12`); swipe or chevrons step,
