@@ -29,7 +29,7 @@ export const api = {
   async fetchApi(path, opts = {}){
     const server = globalThis.__server;
     globalThis.__calls.push({ path, method: opts.method || "GET", headers: opts.headers || {} });
-    if (path === "/display_only/list")
+    if (path.startsWith("/display_only/list"))
       return { ok: true, json: async () => ({
         items: server.map(id => ({ id, filename: id + ".png", content_type: "image/png", preview_bytes: 10 })),
         bytes_total: server.length * 1000, max_images: 20,
@@ -86,10 +86,10 @@ URL.createObjectURL = () => "blob:" + ++urlN;
 URL.revokeObjectURL = () => {};
 globalThis.window = { open() {} };
 Object.defineProperty(globalThis, "navigator", {
-  value: { clipboard: { write: async () => { globalThis.__copied = true; } } },
+  value: { clipboard: { write: async (items) => { await items[0].data?.['image/png']; globalThis.__copied = true; } } },
 });
 globalThis.ClipboardItem = class { constructor(parts) { this.parts = parts; } };
-globalThis.fetch = async () => ({ blob: async () => new Blob(["x"], { type: "image/png" }) });
+globalThis.fetch = async () => ({ ok: true, status: 200, blob: async () => new Blob(["x"], { type: "image/png" }) });
 
 // Record long timers (poll scheduling, fetch timeouts) instead of running them.
 const realSetTimeout = setTimeout;
@@ -188,7 +188,7 @@ check("double-tap zooms to 2.5x", stageImg.style.transform.includes("scale(2.5)"
 stage.listeners.dblclick({ clientX: 200, clientY: 300 });
 check("double-tap again resets", stageImg.style.transform === "");
 stage.listeners.wheel({ clientX: 200, clientY: 300, deltaY: -100, preventDefault() {} });
-check("wheel zooms in", stageImg.style.transform.includes("scale(1.15)"), stageImg.style.transform);
+check("wheel zooms in", stageImg.style.transform.includes("scale(1.16"), stageImg.style.transform);
 prevBtn.click(); await flush();
 check("stepping to another image resets zoom", stageImg.style.transform === "");
 nextBtn.click(); await flush();

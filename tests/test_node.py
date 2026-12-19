@@ -108,8 +108,9 @@ def reset():
 
 
 class Req:
-    def __init__(self, headers=None, **match_info):
+    def __init__(self, headers=None, query=None, **match_info):
         self.headers = headers or {}
+        self.query = query or {}
         self.match_info = match_info
 
 
@@ -207,6 +208,13 @@ same = asyncio.run(
     )
 )
 check("same-origin GET allowed", same.status == 200)
+unchanged = asyncio.run(
+    pack.display_only_list(
+        Req(query={"boot_id": pack.BOOT_ID, "version": str(pack._version)})
+    )
+)
+check("poll short-circuit unchanged", unchanged.status == 200
+      and b"unchanged" in unchanged.body)
 nohdr = asyncio.run(routes[("POST", "/display_only/clear")](Req()))
 check("POST without custom header rejected (CSRF)", nohdr.status == 403 and len(pack._buffer) == 3)
 # Behind a reverse proxy (Tailscale Serve): Origin host is the public

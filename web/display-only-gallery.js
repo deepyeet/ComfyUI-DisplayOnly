@@ -29,6 +29,9 @@ const pendingFetches = new Map(); // id -> {promise, controller}
 let button, panel, latestImg, latestName, thumbs, countLabel, statusLabel;
 let selectedId = null; // null = follow newest; else pinned id
 let serverInfo = null; // caps/ttl from last list response
+let lastServerCount = -1;
+let localDirtySinceSync = true; // identity, not count, gates short-circuit
+let serverSupportsPreview = null;
 let lastSignature = "";
 let insertCounter = 0;
 
@@ -65,6 +68,7 @@ function revoke(item) {
 function deleteItem(id) {
   const item = itemsById.get(id);
   if (!item) return false;
+  localDirtySinceSync = true;
   itemsById.delete(id);
   revoke(item);
   if (selectedId === id) selectedId = null;
@@ -123,7 +127,7 @@ function renderToast() {
 function renderStatus() {
   if (!statusLabel) return;
   const items = orderedItems();
-  const bytes = items.reduce((sum, i) => sum + (i.bytes || 0), 0);
+  const bytes = items.reduce((sum, i) => sum + (i.bytes || 0) + (i.previewBytes || 0), 0);
   statusLabel.textContent = items.length
     ? `${items.length} image${items.length === 1 ? "" : "s"} · ${fmtBytes(bytes)} in RAM · nothing written to disk` +
       (serverInfo?.ttl_seconds
@@ -152,11 +156,10 @@ async function fetchWithTimeout(path, options = {}, timeoutMs = 10000) {
   }
 }
 
-async function makeThumb(blob) {
+async function makeThumb(blob, width = 0, height = 0) {
   try {
     const bmp = await createImageBitmap(blob, {
-      resizeWidth: 208,
-      resizeHeight: 208,
+      ...(width >= height ? { resizeWidth: 112 } : { resizeHeight: 112 }),
       resizeQuality: "medium",
     });
     const canvas = document.createElement("canvas");
@@ -186,16 +189,22 @@ function fetchItem(meta) {
   // parallel fetches cannot reorder entries (old servers omit seq).
   const fallbackSeq = meta.seq ?? ++insertCounter;
   const insertIdx = ++insertCounter;
-  const deadline = setTimeout(() => controller.abort(), FETCH_DEADLINE_MS);
-  const entry = { controller, promise: null };
+  const entry = { controller, promise: null, timedOut: false };
+  const deadline = setTimeout(() => {
+    entry.timedOut = true;
+    controller.abort();
+  }, FETCH_DEADLINE_MS);
   entry.promise = (async () => {
     try {
-      let res = await fetchWithTimeout(
+      let res = serverSupportsPreview === false
+        ? { status: 404, ok: false }
+        : await fetchWithTimeout(
         `/display_only/preview/${meta.id}`,
         { cache: "no-store", signal: controller.signal },
         FETCH_DEADLINE_MS
       );
       if (res.status === 404 && meta.preview_bytes === undefined) {
+        serverSupportsPreview = false; // old server: stop paying 404s
         // Old server without previews: fetch the original.
         res = await fetchWithTimeout(
           `/display_only/image/${meta.id}`,
@@ -217,6 +226,9 @@ function fetchItem(meta) {
         epoch: meta.epoch ?? knownEpoch,
         bootId: meta.boot_id ?? bootId,
         filename: meta.filename,
+        width: meta.width || 0,
+        height: meta.height || 0,
+        previewBytes: meta.preview_bytes || 0,
         contentType: meta.content_type || blob.type,
         bytes: meta.bytes ?? blob.size,
         url: URL.createObjectURL(blob),
@@ -227,6 +239,7 @@ function fetchItem(meta) {
       item.blob = blob;
       return { item };
     } catch (e) {
+      if (entry.timedOut) return { error: true }; // slow network: retry soon
       return controller.signal.aborted ? { aborted: true } : { error: true };
     } finally {
       clearTimeout(deadline);
@@ -254,6 +267,7 @@ function commitItem(item) {
     return false;
   }
   itemsById.set(item.id, item);
+  localDirtySinceSync = true;
   return true;
 }
 
@@ -266,7 +280,7 @@ async function addFromMeta(meta) {
     // phone-side decode+resize+re-encode.
     const blob = result.item.blob;
     result.item.blob = null;
-    makeThumb(blob).then((thumbUrl) => {
+    makeThumb(blob, result.item.width, result.item.height).then((thumbUrl) => {
       if (!thumbUrl) return;
       if (itemsById.get(result.item.id) === result.item && !result.item.revoked) {
         result.item.thumbUrl = thumbUrl;
@@ -314,13 +328,23 @@ async function syncOnceInner() {
   const genAtStart = clearGeneration;
   let data;
   try {
-    const res = await fetchWithTimeout("/display_only/list", {
-      cache: "no-store",
-    });
+    // Short-circuit only when local state provably matches the last
+    // server snapshot: no tombstones, no missing items.
+    const canShortCircuit =
+      protocolKnown && bootId && !localDirtySinceSync &&
+      tombstones.size === 0 && itemsById.size === lastServerCount;
+    const listUrl = canShortCircuit
+      ? `/display_only/list?boot_id=${bootId}&version=${knownVersion}`
+      : "/display_only/list";
+    const res = await fetchWithTimeout(listUrl, { cache: "no-store" });
     if (!res.ok) return "fail";
     data = await res.json();
   } catch (e) {
     return "fail";
+  }
+  if (data?.unchanged) {
+    if (genAtStart !== clearGeneration || clearPending) syncDirty = true;
+    return "ok";
   }
   if (!data || !Array.isArray(data.items)) return "fail";
   if (genAtStart !== clearGeneration || clearPending) {
@@ -337,6 +361,7 @@ async function syncOnceInner() {
     knownVersion = Math.max(knownVersion, data.version);
   }
   serverInfo = data;
+  lastServerCount = data.items.length;
 
   // Unknown-outcome clear reconciliation: if the authoritative list
   // still holds tombstoned ids at the pre-clear epoch, the clear did
@@ -386,6 +411,7 @@ async function syncOnceInner() {
       }
     }
   }
+  if (!partial) localDirtySinceSync = false;
   render();
   return partial ? "partial" : "ok";
 }
@@ -620,7 +646,7 @@ function render() {
   // Launcher never shows an image preview: it sits on the canvas,
   // where workflow screenshots would capture it.
   metaLabel.textContent = items.length
-    ? `${items.length} · ${fmtBytes(items.reduce((s, i) => s + (i.bytes || 0), 0))} RAM`
+    ? `${items.length} · ${fmtBytes(items.reduce((s, i) => s + (i.bytes || 0) + (i.previewBytes || 0), 0))} RAM`
     : "RAM only";
   renderStatus();
 
@@ -630,13 +656,14 @@ function render() {
     "|" + (selectedId || "");
   if (signature === lastSignature) return; // no change: no DOM churn
   lastSignature = signature;
-  if (clearArmed) disarmClear(); // count may have changed under the arm
+  if (clearArmed && itemsById.size !== armedCount) disarmClear();
 
 
   // Stage.
   if (latestImg.dataset.shownId !== (shown ? shown.id : "")) {
     latestImg.dataset.shownId = shown ? shown.id : "";
-    latestImg.src = shown ? shown.url : "";
+    if (shown) latestImg.src = shown.url;
+    else latestImg.removeAttribute?.("src");
     resetZoom();
   }
   latestImg.style.display = shown ? "block" : "none";
@@ -649,6 +676,9 @@ function render() {
     ? `${icon("pin", 12)}<span>PINNED · ${pos} / ${items.length}</span><span style="opacity:.65">resume</span>`
     : `<span style="width:6px;height:6px;border-radius:50%;background:${T.live};flex:none"></span><span>LIVE · ${pos} / ${items.length}</span>`;
   statePill.style.color = pinned ? T.accent : T.text;
+  statePill.style.cursor = pinned ? "pointer" : "default";
+  statePill.setAttribute("aria-label",
+    pinned ? "Pinned; tap to resume following newest" : "Following newest");
   statePill.style.display = shown ? "flex" : "none";
   prevBtn.style.opacity = pos <= 1 ? ".25" : "1";
   prevBtn.style.pointerEvents = pos <= 1 ? "none" : "auto";
@@ -660,18 +690,16 @@ function render() {
   dock.style.pointerEvents = shown ? "auto" : "none";
   for (const b of dock.children) b.disabled = !shown;
 
-  // Filmstrip.
-  thumbs.replaceChildren(
-    ...items.map((item) => {
-      const isShown = shown && item.id === shown.id;
+  // Filmstrip: reuse thumb elements by id so a new arrival does not
+  // rebuild (and re-decode) the whole strip.
+  const seen = new Set();
+  const wraps = items.map((item) => {
+    seen.add(item.id);
+    const isShown = shown && item.id === shown.id;
+    let rec = thumbEls.get(item.id);
+    if (!rec) {
       const wrap = document.createElement("div");
-      wrap.style.cssText =
-        "position:relative;width:56px;height:56px;flex:none;border-radius:10px;overflow:hidden;background:#111;" +
-        (isShown
-          ? `outline:2px solid ${T.accent};outline-offset:2px`
-          : "opacity:.55");
       const img = document.createElement("img");
-      img.src = item.thumbUrl || item.url;
       img.alt = item.filename;
       img.tabIndex = 0;
       img.setAttribute("role", "button");
@@ -692,16 +720,36 @@ function render() {
           pin();
         }
       };
-      wrap.append(img);
-      if (latest && item.id === latest.id && pinned) {
-        const dot = document.createElement("div");
-        dot.style.cssText =
-          `position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:${T.live};box-shadow:0 0 0 2px rgba(0,0,0,.45)`;
-        wrap.append(dot);
-      }
-      return wrap;
-    })
-  );
+      const dot = document.createElement("div");
+      dot.style.cssText =
+        `position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:${T.live};box-shadow:0 0 0 2px rgba(0,0,0,.45);display:none`;
+      wrap.append(img, dot);
+      rec = { wrap, img, dot, src: "" };
+      thumbEls.set(item.id, rec);
+    }
+    rec.wrap.style.cssText =
+      "position:relative;width:56px;height:56px;flex:none;border-radius:10px;overflow:hidden;background:#111;" +
+      (isShown
+        ? `outline:2px solid ${T.accent};outline-offset:2px`
+        : "opacity:.55");
+    const src = item.thumbUrl || item.url;
+    if (rec.src !== src) {
+      rec.src = src;
+      rec.img.src = src;
+    }
+    rec.dot.style.display =
+      latest && item.id === latest.id && pinned ? "block" : "none";
+    return rec.wrap;
+  });
+  for (const id of [...thumbEls.keys()]) {
+    if (!seen.has(id)) thumbEls.delete(id);
+  }
+  const seq = items.map((i) => i.id).join(",");
+  if (seq !== lastThumbSeq) {
+    lastThumbSeq = seq;
+    lastScrolledId = null;
+    thumbs.replaceChildren(...wraps);
+  }
   thumbs.style.display = items.length ? "flex" : "none";
   const shownIdx = shown ? items.indexOf(shown) : -1;
   const shownEl = shownIdx >= 0 ? thumbs.children[shownIdx] : null;
@@ -746,18 +794,26 @@ function discardShown() {
   if (shown) removeItem(shown);
 }
 
-function downloadShown() {
+async function downloadShown() {
   const shown = shownItem();
   if (!shown || !itemsById.has(shown.id)) {
     setTransientStatus("That image is no longer in the buffer.", "alert");
     return;
   }
-  const a = document.createElement("a");
-  a.href = `/display_only/image/${shown.id}`;
-  a.download = shown.filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  try {
+    const res = await fetch(`/display_only/image/${shown.id}`);
+    if (!res.ok) throw new Error(String(res.status));
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = shown.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (e) {
+    setTransientStatus("Download failed — image may have been cleared.", "alert");
+  }
 }
 
 async function copyShown() {
@@ -767,17 +823,23 @@ async function copyShown() {
     return;
   }
   try {
-    let blob = await (await fetch(`/display_only/image/${shown.id}`)).blob();
-    if (blob.type !== "image/png") {
-      const bmp = await createImageBitmap(blob);
-      const canvas = document.createElement("canvas");
-      canvas.width = bmp.width;
-      canvas.height = bmp.height;
-      canvas.getContext("2d").drawImage(bmp, 0, 0);
-      bmp.close();
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-    }
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    // Promise form preserves transient activation across the fetch.
+    const pngPromise = (async () => {
+      const res = await fetch(`/display_only/image/${shown.id}`);
+      if (!res.ok) throw new Error(String(res.status));
+      let blob = await res.blob();
+      if (blob.type !== "image/png") {
+        const bmp = await createImageBitmap(blob);
+        const canvas = document.createElement("canvas");
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+        canvas.getContext("2d").drawImage(bmp, 0, 0);
+        bmp.close();
+        blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      }
+      return blob;
+    })();
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
     setTransientStatus("Copied to clipboard.", "check");
   } catch (e) {
     setTransientStatus("Copy failed — use Download instead.", "alert");
@@ -833,7 +895,9 @@ async function poll(gen) {
 
 let fabIcon, metaLabel, stage, statePill;
 let prevBtn, nextBtn, emptyState, dock, pinDockBtn, pinDockLabel, toast;
-let clearBtn, clearArmed = false, clearArmTimer = null, lastScrolledId = null;
+let clearBtn, clearArmed = false, clearArmTimer = null, lastScrolledId = null, armedCount = -1;
+const thumbEls = new Map(); // id -> {wrap, img, dot, src}
+let lastThumbSeq = "";
 let toastIcon, toastText;
 
 function setPanelOpen(open) {
@@ -942,18 +1006,20 @@ function buildUi() {
   latestImg.title = "Pinch or double-tap to zoom";
   latestImg.style.cssText =
     "display:none;width:100%;height:100%;object-fit:contain";
+  latestImg.decoding = "async";
   latestImg.style.transformOrigin = "center center";
   latestImg.style.willChange = "transform";
 
   // Gestures: pinch zoom, pan when zoomed, swipe prev/next at 1x,
   // double-tap toggles 2.5x at the tap point, wheel zooms (desktop).
-  let pinchDist = 0, panLast = null, swipeStartX = null, lastTap = 0, lastTapPos = null;
+  let pinchDist = 0, panLast = null, swipeStartX = null, lastTap = 0, lastTapPos = null, touchStartPos = null;
   const stagePoint = (t) => {
     const r = stage.getBoundingClientRect();
     return { x: t.clientX - r.left - r.width / 2, y: t.clientY - r.top - r.height / 2 };
   };
   stage.style.touchAction = "none";
   stage.addEventListener("touchstart", (e) => {
+    if (e.target?.closest?.("button")) return; // overlay controls own their taps
     const ts = e.changedTouches;
     if (e.touches.length === 2) {
       pinchDist = Math.hypot(
@@ -963,6 +1029,7 @@ function buildUi() {
       panLast = null; swipeStartX = null;
     } else if (ts?.[0]) {
       panLast = { x: ts[0].clientX, y: ts[0].clientY };
+      touchStartPos = { x: ts[0].clientX, y: ts[0].clientY };
       swipeStartX = ts[0].clientX;
     }
   }, { passive: true });
@@ -992,8 +1059,15 @@ function buildUi() {
   stage.addEventListener("touchend", (e) => {
     const t = e.changedTouches?.[0];
     if (e.touches.length === 0) pinchDist = 0;
+    if (e.touches.length === 1) {
+      // Pinch -> one finger remains: pan from here, not dead.
+      panLast = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      touchStartPos = { ...panLast };
+      swipeStartX = null;
+      return;
+    }
     if (!t) return;
-    const moved = panLast ? Math.hypot(t.clientX - panLast.x, t.clientY - panLast.y) : 99;
+    const moved = touchStartPos ? Math.hypot(t.clientX - touchStartPos.x, t.clientY - touchStartPos.y) : 99;
     if (zoomScale === 1 && swipeStartX !== null && Math.abs(t.clientX - swipeStartX) > 40) {
       step(t.clientX - swipeStartX < 0 ? 1 : -1);
       swipeStartX = null; panLast = null;
@@ -1017,7 +1091,7 @@ function buildUi() {
   stage.addEventListener("wheel", (e) => {
     e.preventDefault();
     const pt = stagePoint(e);
-    zoomAt(pt.x, pt.y, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+    zoomAt(pt.x, pt.y, Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)));
   }, { passive: false });
   stage.addEventListener("dblclick", (e) => {
     const pt = stagePoint(e);
@@ -1176,10 +1250,11 @@ function buildUi() {
 
 // Two-tap arm for the destructive, privacy-critical clear.
 function onClearTap() {
-  const count = itemsById.size;
+  const count = itemsById.size + pendingFetches.size;
   if (!count) return;
   if (!clearArmed) {
     clearArmed = true;
+    armedCount = itemsById.size;
     clearBtn.innerHTML =
       `<span style="font-size:12px;font-weight:700;color:${T.danger};white-space:nowrap">Clear ${count}?</span>`;
     clearBtn.style.background = "rgba(255,92,92,.14)";
@@ -1223,6 +1298,7 @@ async function onImageEvent(meta) {
     knownVersion = Math.max(knownVersion, meta.version);
   }
   if (itemsById.has(meta.id) || tombstones.has(meta.id)) return;
+  localDirtySinceSync = true;
   const result = await addFromMeta(meta);
   if (result.added) {
     render();

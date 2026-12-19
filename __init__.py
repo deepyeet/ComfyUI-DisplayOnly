@@ -86,7 +86,7 @@ _FORMATS = {
 
 
 def _safe_prefix(prefix):
-    prefix = re.sub(r'[\\/:*?"<>|]+', "_", str(prefix or "display")).strip()
+    prefix = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]+', "_", str(prefix or "display")).strip()
     return (prefix or "display")[:64]
 
 
@@ -165,7 +165,7 @@ def _public(entry):
         "width": entry["width"],
         "height": entry["height"],
         "bytes": len(entry["data"]),
-        "preview_bytes": len(entry.get("preview") or b""),
+        "preview_bytes": len(entry.get("preview") or entry["data"]),
         "time": entry["time"],
     }
 
@@ -231,6 +231,18 @@ async def display_only_list(request):
     with _lock:
         if _expire_locked():
             _version += 1
+        # Poll short-circuit: client that already holds this exact
+        # boot+version gets a tiny unchanged reply instead of the
+        # full item list every 5 s.
+        if (
+            request.query.get("boot_id") == BOOT_ID
+            and request.query.get("version") == str(_version)
+        ):
+            return web.json_response(
+                {"unchanged": True, "boot_id": BOOT_ID,
+                 "epoch": _epoch, "version": _version},
+                headers=_NO_STORE,
+            )
         payload = {
             "boot_id": BOOT_ID,
             "epoch": _epoch,
@@ -284,10 +296,13 @@ async def display_only_preview(request):
         if _expire_locked():
             _version += 1
         entry = next((e for e in _buffer if e["id"] == image_id), None)
-    if entry is None or not entry.get("preview"):
+    if entry is None:
         return web.Response(status=404, text="no preview", headers=_NO_STORE)
+    # JPEG originals have no separate preview; serve the original.
     return web.Response(
-        body=entry["preview"], content_type="image/jpeg", headers=_NO_STORE
+        body=entry.get("preview") or entry["data"],
+        content_type="image/jpeg",
+        headers=_NO_STORE,
     )
 
 
@@ -371,33 +386,55 @@ def _encode(arr, fmt, quality):
     if mode == "L":
         pixels = pixels[:, :, 0]
     img = Image.fromarray(pixels, mode=mode)
-    buf = io.BytesIO()
-    if fmt == "jpeg":
-        if mode == "RGBA":
-            img = img.convert("RGB")  # JPEG has no alpha; drop it
-        img.save(buf, format="JPEG", quality=int(quality))
-    elif fmt == "webp (lossless)":
-        # method=0: PIL's WebP encoder is slow; effort buys little size.
-        img.save(buf, format="WEBP", lossless=True, quality=0, method=0)
-    else:
-        # Level 1 measured as fast as it gets before stored blocks:
-        # filtering dominates PNG encode time, not deflate level.
-        img.save(buf, format="PNG", compress_level=1)
-    data = buf.getvalue()
-    if fmt == "jpeg":
-        preview = data
-    else:
-        pimg = img
+
+    def encode_original():
+        buf = io.BytesIO()
+        if fmt == "jpeg":
+            if mode == "RGBA":
+                out = Image.new("RGB", img.size, (255, 255, 255))
+                out.paste(img, mask=img.split()[3])
+            else:
+                out = img
+            out.save(buf, format="JPEG", quality=int(quality))
+        elif fmt == "webp (lossless)":
+            # method=0: PIL's WebP encoder is slow; effort buys little.
+            img.save(buf, format="WEBP", lossless=True, quality=0, method=0)
+        else:
+            # Level 1: filtering dominates PNG encode, not deflate.
+            img.save(buf, format="PNG", compress_level=1)
+        return buf.getvalue()
+
+    def encode_preview():
+        pimg = img.copy()
         if mode == "RGBA":
             bg = Image.new("RGB", img.size, (255, 255, 255))
             bg.paste(img, mask=img.split()[3])
             pimg = bg
         elif mode == "L":
             pimg = img.convert("RGB")
+        if max(pimg.size) > 2048:
+            pimg.thumbnail((2048, 2048))
         pbuf = io.BytesIO()
         pimg.save(pbuf, format="JPEG", quality=92)
-        preview = pbuf.getvalue()
-    return data, preview, img.width, img.height
+        return pbuf.getvalue()
+
+    if fmt == "jpeg":
+        return encode_original(), None, img.width, img.height
+    # PIL encoders release the GIL; run preview alongside original so
+    # the ~10 ms JPEG does not serialize after the ~200 ms PNG.
+    preview_box = {}
+
+    def run_preview():
+        try:
+            preview_box["data"] = encode_preview()
+        except Exception:
+            preview_box["data"] = None  # degrade, never lose the frame
+
+    worker = threading.Thread(target=run_preview, name="display-only-preview")
+    worker.start()
+    data = encode_original()
+    worker.join()
+    return data, preview_box.get("data"), img.width, img.height
 
 
 def _get_executor():

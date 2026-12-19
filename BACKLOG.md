@@ -90,3 +90,5 @@ item: nothing to disk, no logging of image content or prompts.
       only if HTTP fetch latency measurably hurts.
 - [ ] Registry/Manager listing polish: screenshots, categories,
       changelog automation from git tags.
+
+- [x] 2026-12-19 perf/bug round: poll version short-circuit (dirty-flag gated), thumb DOM reuse + sequence-only replace, 112px aspect-correct thumbs, parallel preview encode with fallback, preview capped 2048px, JPEG byte double-count fixed, clear-arm survives thumb arrival, gesture overlay-bubbling + tap-distance fixes, deadline-abort retry classification, copy activation preservation, download status check, prefix control-char strip.

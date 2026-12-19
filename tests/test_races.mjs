@@ -116,14 +116,21 @@ class FakeServer {
   }
   async handle(path, opts = {}) {
     const json = (obj) => ({ ok: true, status: 200, json: async () => obj });
-    if (path === "/display_only/list") {
+    if (path.startsWith("/display_only/list")) {
       this.listCalls += 1;
+      const q = new URLSearchParams(path.split("?")[1] || "");
+      const unchanged = !this.staleListOnce && q.get("boot_id") === this.boot &&
+        q.get("version") === String(this.version);
       const snapshot = this.staleListOnce || this.listPayload();
       this.staleListOnce = null;
       await this.waitGate("list", opts.signal);
+      if (unchanged) {
+        return json({ unchanged: true, boot_id: this.boot,
+                      epoch: this.epoch, version: this.version });
+      }
       return json(snapshot);
     }
-    if (path.startsWith("/display_only/image/")) {
+    if (path.startsWith("/display_only/image/") || path.startsWith("/display_only/preview/")) {
       const id = path.split("/").pop();
       await this.waitGate("image:" + id, opts.signal);
       if (this.imageErrors.has(id)) return { ok: false, status: 500 };
