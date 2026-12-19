@@ -195,12 +195,20 @@ def _cross_site(request):
     as much as ComfyUI itself trusts them (they can queue workflows).
     """
     site = request.headers.get("Sec-Fetch-Site")
-    if site and site not in ("same-origin", "none"):
-        return True
+    if site:
+        # Browser-set and unforgeable by web content. "same-origin" is
+        # authoritative even behind a reverse proxy, where Origin's
+        # host (the public name) legitimately differs from the Host
+        # the backend sees (Tailscale Serve -> local proxy -> ComfyUI
+        # made every clear/remove 403 before this).
+        return site not in ("same-origin", "none")
     origin = request.headers.get("Origin")
     if origin:
-        host = request.headers.get("Host", "")
-        if urlsplit(origin).netloc != host:
+        hosts = {
+            request.headers.get("Host", ""),
+            request.headers.get("X-Forwarded-Host", ""),
+        }
+        if urlsplit(origin).netloc not in hosts:
             return True
     return False
 

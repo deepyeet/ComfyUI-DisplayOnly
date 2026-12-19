@@ -206,6 +206,25 @@ same = asyncio.run(
 check("same-origin GET allowed", same.status == 200)
 nohdr = asyncio.run(routes[("POST", "/display_only/clear")](Req()))
 check("POST without custom header rejected (CSRF)", nohdr.status == 403 and len(pack._buffer) == 3)
+# Behind a reverse proxy (Tailscale Serve): Origin host is the public
+# name, Host is the backend; Sec-Fetch-Site same-origin must win.
+proxied = asyncio.run(
+    pack.display_only_list(
+        Req(headers={"Origin": "https://juju.example.ts.net:8443",
+                     "Host": "172.19.32.1:8188",
+                     "Sec-Fetch-Site": "same-origin"})
+    )
+)
+check("proxied same-origin GET allowed", proxied.status == 200)
+proxied_clear = asyncio.run(
+    pack.display_only_clear(
+        Req(headers={"Origin": "https://juju.example.ts.net:8443",
+                     "Host": "172.19.32.1:8188",
+                     "Sec-Fetch-Site": "same-origin",
+                     "X-Display-Only": "1"})
+    )
+)
+check("proxied same-origin clear allowed", proxied_clear.status == 200)
 
 # Count cap.
 reset()
