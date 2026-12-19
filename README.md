@@ -125,6 +125,42 @@ footer shows current buffer count and RAM usage.
   persist/autosave in settings, and audit the rest of your graph for
   enabled save/preview nodes.
 
+### Verifying "display only" yourself
+
+Checked on a live install (2026-12-19) after a day of generation:
+
+- **Code**: the pack contains no file writes at all. Encoders save
+  only into `io.BytesIO`; the buffer is a dict in process memory.
+  Grep `__init__.py` for `open(`, `Path(`, `tempfile`, `shutil` —
+  none. The only files the pack creates on disk are Python's
+  `__pycache__` bytecode of its own source.
+- **`output/`, `temp/`, `input/`**: empty. Nothing generated lands
+  there, because no save/preview node runs.
+- **History/queue**: `/history` returns `{}` with prompt history
+  disabled; the queue holds prompts only while running/pending.
+- **Logs**: the node logs only buffer config and encode-failure
+  types. If you also discard ComfyUI's stdout/stderr (or run with
+  `--disable-metadata`), no prompt text reaches a log file; there
+  is no log file in the portable tree by default.
+- **OS temp**: no image files appear in the Windows temp directory
+  from generation.
+
+Honest caveats — outside this pack's control:
+
+- **Saved workflows** (`user/default/workflows/*.json`) contain
+  whatever prompt text was in the graph when *you* saved them.
+  The node neither writes nor reads them.
+- **Browser storage**: the ComfyUI frontend autosaves the open
+  workflow (including prompt text) in the browser's local storage
+  on the viewing device. Image responses carry `no-store`, but
+  the decoded image necessarily exists in the tab's memory.
+- **RAM is not magic**: Windows pagefile/hibernation can page
+  process memory (including the buffer) to disk under memory
+  pressure or hibernate. Clear the buffer or restart ComfyUI
+  before hibernating if that matters to you; a restart empties it.
+- **Download/Copy** in the Buffer UI write to the viewing device,
+  by explicit user action only.
+
 ## Tests
 
 ```sh
