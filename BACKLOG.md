@@ -55,9 +55,10 @@ item: nothing to disk, no logging of image content or prompts.
       a status warning when one image exceeds the cap.
 - [ ] Clipboard fallback when `ClipboardItem` is unavailable
       (download prompt instead of error), and copy-as-JPEG option.
-- [x] Mobile layout pass (2026-12-19): flex panel, no vertical
-      scroll, horizontal thumb strip auto-scrolled to shown,
-      swipe prev/next. Remaining: touch targets;
+- [x] Mobile layout + professional redesign (2026-12-19): Buffer
+      bottom sheet, action dock, LIVE/PINNED pill, toast, two-tap
+      clear, safe-area, landscape mode, 44px targets. Remaining:
+      peek-compare hold, flick-to-discard, desktop dock variant,
       focus trap and screen-reader announcements for new images.
 - [ ] Filename prefix collisions across nodes/tabs are fine
       (counter), but two servers sharing a download folder can
